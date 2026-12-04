@@ -48,16 +48,23 @@ mod linux_tray {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::*;
+            let header = if self.status_label.trim().is_empty() {
+                "AxyLauncher".to_string()
+            } else {
+                format!("AxyLauncher — {}", self.status_label)
+            };
+            let open_label = crate::i18n::translate_current("Открыть AxyLauncher").to_string();
+            let quit_label = crate::i18n::translate_current("Выход").to_string();
             vec![
                 StandardItem {
-                    label: "AxyLauncher".to_string(),
+                    label: header,
                     enabled: false,
                     ..Default::default()
                 }
                 .into(),
                 MenuItem::Separator,
                 StandardItem {
-                    label: "Открыть AxyLauncher".to_string(),
+                    label: open_label,
                     activate: Box::new(|this: &mut Self| {
                         (this.on_activate)();
                     }),
@@ -65,9 +72,11 @@ mod linux_tray {
                 }
                 .into(),
                 StandardItem {
-                    label: "Выход".to_string(),
+                    label: quit_label,
                     activate: Box::new(|_this: &mut Self| {
-                        std::process::exit(0);
+                        let _ = slint::invoke_from_event_loop(|| {
+                            let _ = slint::quit_event_loop();
+                        });
                     }),
                     ..Default::default()
                 }
@@ -88,7 +97,7 @@ mod linux_tray {
                 handle: Arc::new(Mutex::new(None)),
                 on_activate,
             };
-            ctrl.set_enabled(enabled, "Готов");
+            ctrl.set_enabled(enabled, crate::i18n::translate_current("Готов"));
             ctrl
         }
 
@@ -131,6 +140,18 @@ mod linux_tray {
                 });
             }
         }
+
+        pub fn refresh_labels(&self) {
+            let guard = self.handle.lock().unwrap();
+            if let Some(ref h) = *guard {
+                let ready = crate::i18n::translate_current("Готов").to_string();
+                let _ = h.update(move |t| {
+                    if t.status_label.trim().is_empty() {
+                        t.status_label = ready;
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -148,6 +169,7 @@ mod other_tray {
         pub fn set_enabled(&self, _enabled: bool, _status_label: &str) {}
         #[allow(dead_code)]
         pub fn update_status(&self, _status_label: &str) {}
+        pub fn refresh_labels(&self) {}
     }
 }
 

@@ -1913,26 +1913,15 @@ fn main() -> Result<()> {
     let log_buf: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![
         "[AxyLauncher] Launcher started.".to_string(),
     ]));
-    let active_kill_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
-        Arc::new(Mutex::new(None));
+    let active_kill_tx: Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     let ui = MainWindow::new()?;
     ui.global::<Tr>()
         .on_translate(|key, _rev| SharedString::from(i18n::translate_current(key.as_str())));
     {
-        let ui_weak_lang = ui.as_weak();
-        let config_lang = config.clone();
-        let data_dir_lang = data_dir.clone();
-        ui.on_apply_language(move |lang| {
-            if let Some(ui) = ui_weak_lang.upgrade() {
-                let use_sys = ui.get_setting_use_system_locale();
-                i18n::apply_language(&ui, lang.as_str(), use_sys);
-                let mut cfg = config_lang.lock().unwrap();
-                cfg.language = lang.to_string();
-                cfg.use_system_locale = use_sys;
-                save_config(&data_dir_lang, &cfg);
-            }
-        });
+        let cfg_init = config.lock().unwrap();
+        i18n::set_language(&cfg_init.language, cfg_init.use_system_locale);
     }
     {
         let ui_weak_ws = ui.as_weak();
@@ -2035,6 +2024,25 @@ fn main() -> Result<()> {
             }),
         )
     };
+    {
+        let ui_weak_lang = ui.as_weak();
+        let config_lang = config.clone();
+        let data_dir_lang = data_dir.clone();
+        let tray_lang = tray_ctrl.clone();
+        let discord_lang = discord_ctrl.clone();
+        ui.on_apply_language(move |lang| {
+            if let Some(ui) = ui_weak_lang.upgrade() {
+                let use_sys = ui.get_setting_use_system_locale();
+                i18n::apply_language(&ui, lang.as_str(), use_sys);
+                let mut cfg = config_lang.lock().unwrap();
+                cfg.language = lang.to_string();
+                cfg.use_system_locale = use_sys;
+                save_config(&data_dir_lang, &cfg);
+                tray_lang.refresh_labels();
+                sync_discord_launcher_state(&discord_lang, &cfg, launcher_start_ts);
+            }
+        });
+    }
     let instance_logs: Arc<Mutex<std::collections::HashMap<String, Vec<String>>>> =
         Arc::new(Mutex::new(std::collections::HashMap::new()));
     {
@@ -4660,16 +4668,25 @@ fn main() -> Result<()> {
     // 6. Kill Running Instance & Launch Selected Instance
     {
         let active_kill_tx = active_kill_tx.clone();
+        let config_kill = config.clone();
         let ui_weak = ui.as_weak();
         let log_buf = log_buf.clone();
         ui.on_kill_running_instance(move || {
-            if let Some(tx) = active_kill_tx.lock().unwrap().take() {
-                let _ = tx.send(());
-                append_log_to_ui(
-                    &ui_weak,
-                    &log_buf,
-                    "[Процесс] Отправлен сигнал завершения игры (Kill)...".to_string(),
-                );
+            let selected_id = config_kill.lock().unwrap().selected_instance_id.clone();
+            let mut map = active_kill_tx.lock().unwrap();
+            let target_id = selected_id
+                .filter(|id| map.contains_key(id))
+                .or_else(|| map.keys().next().cloned());
+            if let Some(id) = target_id {
+                if let Some(tx) = map.remove(&id) {
+                    let _ = tx.send(());
+                    let msg = format!(
+                        "{} ({})",
+                        i18n::translate_current("Отправлен сигнал завершения игры"),
+                        id
+                    );
+                    append_log_to_ui(&ui_weak, &log_buf, format!("[Process] {}", msg));
+                }
             }
         });
     }
@@ -4765,7 +4782,7 @@ fn main() -> Result<()> {
             };
 
             let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
-            *active_kill_tx.lock().unwrap() = Some(kill_tx);
+            active_kill_tx.lock().unwrap().insert(inst.id.clone(), kill_tx);
 
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_is_busy(true);
@@ -4784,6 +4801,7 @@ fn main() -> Result<()> {
             let log_buf_cb = log_buf.clone();
             let log_buf_done = log_buf.clone();
             let instance_logs_cb = instance_logs.clone();
+            let instance_logs_done = instance_logs.clone();
             let config_inst_log = config.clone();
             let inst_id_log = inst.id.clone();
             let meta = current_meta(&meta_holder);
@@ -4869,7 +4887,12 @@ fn main() -> Result<()> {
                 }
 
                 if show_tray {
-                    tray_run.set_enabled(true, "");
+                    let tray_status = format!(
+                        "{} {}",
+                        i18n::translate_current("Играет:"),
+                        inst_name
+                    );
+                    tray_run.set_enabled(true, &tray_status);
                 }
                 discord_run.set_game_presence(
                     discord_game_enabled,
@@ -4919,11 +4942,20 @@ fn main() -> Result<()> {
                 )
                 .await;
 
-                *active_kill_tx_run.lock().unwrap() = None;
+                let still_running = {
+                    let mut map = active_kill_tx_run.lock().unwrap();
+                    map.remove(&inst_id);
+                    !map.is_empty()
+                };
                 {
                     let cfg = config_run.lock().unwrap();
-                    tray_run.set_enabled(cfg.show_tray_icon, "");
-                    sync_discord_launcher_state(&discord_run, &cfg, launcher_start_ts);
+                    tray_run.set_enabled(
+                        cfg.show_tray_icon,
+                        i18n::translate_current("Готов"),
+                    );
+                    if !still_running {
+                        sync_discord_launcher_state(&discord_run, &cfg, launcher_start_ts);
+                    }
                 }
 
                 let mut clean_exit = false;
@@ -4952,14 +4984,42 @@ fn main() -> Result<()> {
                                 }
                             });
                         }
-                        if outcome.exit_code != 0 && outcome.exit_code != -1 && show_console_error {
-                            let w_err = ui_weak_done.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(ui) = w_err.upgrade() {
-                                    let _ = ui.show();
-                                    ui.set_active_tab(4);
-                                }
-                            });
+                        if outcome.exit_code != 0 && outcome.exit_code != -1 {
+                            let diag_key = {
+                                let logs_guard = instance_logs_done.lock().unwrap();
+                                logs_guard
+                                    .get(&inst_id)
+                                    .and_then(|lines| launcher::analyze_crash_logs(lines))
+                            };
+                            if let Some(key) = diag_key {
+                                let title = i18n::translate_current("Диагностика краша");
+                                let reason = i18n::translate_current(key);
+                                let full_diag = format!("[{}] {}", title, reason);
+                                append_instance_log_to_ui(
+                                    &ui_weak_done,
+                                    &instance_logs_done,
+                                    &config_run,
+                                    &inst_id,
+                                    full_diag.clone(),
+                                );
+                                append_log_to_ui(&ui_weak_done, &log_buf_done, full_diag.clone());
+                                let w_diag = ui_weak_done.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = w_diag.upgrade() {
+                                        ui.set_status_is_error(true);
+                                        ui.set_status_text(SharedString::from(full_diag));
+                                    }
+                                });
+                            }
+                            if show_console_error {
+                                let w_err = ui_weak_done.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = w_err.upgrade() {
+                                        let _ = ui.show();
+                                        ui.set_active_tab(4);
+                                    }
+                                });
+                            }
                         }
                     }
                     Err(err) => {
@@ -4982,13 +5042,15 @@ fn main() -> Result<()> {
 
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak_done.upgrade() {
-                        ui.set_is_busy(false);
-                        ui.set_is_game_running(false);
-                        ui.set_launch_progress(0.0);
-                        if quit_after_close && clean_exit {
+                        ui.set_is_busy(still_running);
+                        ui.set_is_game_running(still_running);
+                        if !still_running {
+                            ui.set_launch_progress(0.0);
+                        }
+                        if quit_after_close && clean_exit && !still_running {
                             let _ = slint::quit_event_loop();
                         } else {
-                            if hide_console_exit && clean_exit && ui.get_active_tab() == 4 {
+                            if hide_console_exit && clean_exit && !still_running && ui.get_active_tab() == 4 {
                                 ui.set_active_tab(0);
                             }
                             let _ = ui.show();
@@ -5615,7 +5677,7 @@ fn main() -> Result<()> {
             let title_str = title.to_string();
             let prov = provider.to_string();
 
-            let (inst_opt, instances_dir) = {
+            let (inst_opt, instances_dir, install_deps, detect_incompat) = {
                 let cfg = config.lock().unwrap();
                 let inst = cfg
                     .instances
@@ -5623,7 +5685,12 @@ fn main() -> Result<()> {
                     .find(|i| Some(&i.id) == cfg.selected_instance_id.as_ref())
                     .or_else(|| cfg.instances.first())
                     .cloned();
-                (inst, cfg.resolve_instances_dir(&data_dir))
+                (
+                    inst,
+                    cfg.resolve_instances_dir(&data_dir),
+                    cfg.install_mod_dependencies,
+                    cfg.detect_mod_incompatibilities,
+                )
             };
             let Some(inst) = inst_opt else {
                 return;
@@ -5643,19 +5710,21 @@ fn main() -> Result<()> {
                     } else {
                         inst.mc_version.as_str()
                     };
-                    meta.fetch_curseforge_download(&pid, cf_mc).await
+                    meta.fetch_curseforge_download_with_deps(&pid, cf_mc).await
                 } else {
                     let mr_loader = if kind == AssetKind::Mod {
                         inst.loader.clone()
                     } else {
                         LoaderType::Vanilla
                     };
-                    meta.fetch_modrinth_download(&pid, &inst.mc_version, &mr_loader)
+                    meta.fetch_modrinth_download_with_deps(&pid, &inst.mc_version, &mr_loader)
                         .await
                 };
 
                 match dl_res {
-                    Ok((filename, url)) => {
+                    Ok(plan) => {
+                        let filename = plan.filename;
+                        let url = plan.url;
                         let target_dir = instances_dir
                             .join(&inst.id)
                             .join(".minecraft")
@@ -5697,8 +5766,95 @@ fn main() -> Result<()> {
                                             }
                                         }
                                     } else {
+                                        if kind == AssetKind::Mod && detect_incompat {
+                                            if !plan.incompatible_ids.is_empty() {
+                                                let warn = format!(
+                                                    "[Mods] {} {} ({})",
+                                                    i18n::translate_current("Предупреждение о несовместимости:"),
+                                                    title_str,
+                                                    plan.incompatible_ids.join(", ")
+                                                );
+                                                append_log_to_ui(&ui_weak, &log_buf, warn);
+                                            }
+                                            let new_stem = filename
+                                                .split(['-', '_', '+'])
+                                                .next()
+                                                .unwrap_or("")
+                                                .to_ascii_lowercase();
+                                            if new_stem.len() >= 3 {
+                                                if let Ok(entries) = std::fs::read_dir(&target_dir) {
+                                                    for entry in entries.flatten() {
+                                                        let existing = entry.file_name().to_string_lossy().to_string();
+                                                        if existing != filename
+                                                            && existing.to_ascii_lowercase().ends_with(".jar")
+                                                            && existing
+                                                                .split(['-', '_', '+'])
+                                                                .next()
+                                                                .unwrap_or("")
+                                                                .eq_ignore_ascii_case(&new_stem)
+                                                        {
+                                                            let warn = format!(
+                                                                "[Mods] {} {} <-> {}",
+                                                                i18n::translate_current("Внимание: обнаружен возможный конфликт или дубликат мода:"),
+                                                                filename,
+                                                                existing
+                                                            );
+                                                            append_log_to_ui(&ui_weak, &log_buf, warn);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         let target = target_dir.join(&filename);
                                         let _ = tokio::fs::write(&target, &bytes).await;
+
+                                        if kind == AssetKind::Mod && install_deps && !plan.required_deps.is_empty() {
+                                            let mut seen_deps = std::collections::HashSet::new();
+                                            for (dep_pid, dep_vid) in plan.required_deps.into_iter().take(10) {
+                                                let dedup_key = format!("{:?}:{:?}", dep_pid, dep_vid);
+                                                if !seen_deps.insert(dedup_key) {
+                                                    continue;
+                                                }
+                                                let dep_dl = if prov == "CurseForge" {
+                                                    if let Some(ref dpid) = dep_pid {
+                                                        meta.fetch_curseforge_download(dpid, &inst.mc_version).await
+                                                    } else {
+                                                        continue;
+                                                    }
+                                                } else if let Some(ref dvid) = dep_vid {
+                                                    meta.fetch_modrinth_version_by_id(dvid).await
+                                                } else if let Some(ref dpid) = dep_pid {
+                                                    meta.fetch_modrinth_download(dpid, &inst.mc_version, &inst.loader).await
+                                                } else {
+                                                    continue;
+                                                };
+                                                if let Ok((dep_fname, dep_url)) = dep_dl {
+                                                    let dep_path = target_dir.join(&dep_fname);
+                                                    if !dep_path.exists() {
+                                                        let mut dreq = meta.http().get(&dep_url);
+                                                        if prov == "CurseForge" && !meta.curseforge_key().is_empty() {
+                                                            dreq = dreq.header("x-api-key", meta.curseforge_key());
+                                                        }
+                                                        if let Ok(dresp) = dreq.send().await {
+                                                            if dresp.status().is_success() {
+                                                                if let Ok(dbytes) = dresp.bytes().await {
+                                                                    if tokio::fs::write(&dep_path, &dbytes).await.is_ok() {
+                                                                        let msg = format!(
+                                                                            "[Mods] {} {}",
+                                                                            i18n::translate_current("Установлена зависимость:"),
+                                                                            dep_fname
+                                                                        );
+                                                                        append_log_to_ui(&ui_weak, &log_buf, msg);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         let w = ui_weak.clone();
                                         let insts_c = instances_dir.clone();
                                         let inst_id_c = inst.id.clone();
@@ -8324,5 +8480,97 @@ mod tests {
             image::ImageFormat::Gif
         ).is_ok());
         assert!(image::ImageFormat::WebP.reading_enabled());
+    }
+
+    #[test]
+    fn test_updater_version_parsing_and_sync() {
+        assert_eq!(updater::parse_ver_tuple("v0.3.0"), vec![0, 3]);
+        assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
+        assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
+        assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
+        assert_eq!(updater::parse_ver_tuple("v0.3.0"), updater::parse_ver_tuple(updater::APP_VERSION));
+    }
+
+    #[test]
+    fn test_crash_log_analyzer() {
+        assert_eq!(
+            launcher::analyze_crash_logs(&[
+                "[main/INFO]: Starting Minecraft".to_string(),
+                "java.lang.OutOfMemoryError: Java heap space".to_string(),
+            ]),
+            Some("Нехватка оперативной памяти (OutOfMemoryError). Увеличьте максимум RAM в настройках сборки.")
+        );
+        assert_eq!(
+            launcher::analyze_crash_logs(&[
+                "java.lang.UnsupportedClassVersionError: class file version 65.0".to_string(),
+            ]),
+            Some("Несовместимая версия Java (UnsupportedClassVersionError). Выберите подходящую Java в настройках.")
+        );
+        assert_eq!(
+            launcher::analyze_crash_logs(&[
+                "net.fabricmc.loader.impl.FormattedException: ModResolutionException".to_string(),
+            ]),
+            Some("Отсутствует обязательная зависимость мода. Проверьте список модов и установите недостающую библиотеку.")
+        );
+        assert_eq!(
+            launcher::analyze_crash_logs(&[
+                "org.spongepowered.asm.mixin.transformer.throwables.MixinTransformerError".to_string(),
+            ]),
+            Some("Конфликт модов или Mixin. Попробуйте отключить недавно добавленные моды.")
+        );
+        assert_eq!(
+            launcher::analyze_crash_logs(&["GLFW error 65542: WGL: The driver does not appear to support OpenGL".to_string()]),
+            Some("Ошибка графического драйвера (OpenGL/GLFW). Обновите драйверы видеокарты или попробуйте переключить GPU/Zink.")
+        );
+        assert_eq!(
+            launcher::analyze_crash_logs(&["[main/INFO]: Sound engine started".to_string()]),
+            None
+        );
+    }
+
+    #[test]
+    fn test_new_i18n_keys_all_languages() {
+        let langs = [
+            "English (US)",
+            "Українська (UA)",
+            "Español (ES)",
+            "Français (FR)",
+            "Deutsch (DE)",
+            "Polski (PL)",
+            "中文 (ZH)",
+            "日本語 (JA)",
+        ];
+        let keys = [
+            "Открыть AxyLauncher",
+            "Выход",
+            "В меню AxyLauncher",
+            "Выбрано:",
+            "Выбор сборки Minecraft",
+            "Играет:",
+            "Отправлен сигнал завершения игры",
+            "Установлена зависимость:",
+            "Внимание: обнаружен возможный конфликт или дубликат мода:",
+            "Предупреждение о несовместимости:",
+            "Диагностика краша",
+            "Нехватка оперативной памяти (OutOfMemoryError). Увеличьте максимум RAM в настройках сборки.",
+            "Несовместимая версия Java (UnsupportedClassVersionError). Выберите подходящую Java в настройках.",
+            "Отсутствует обязательная зависимость мода. Проверьте список модов и установите недостающую библиотеку.",
+            "Конфликт модов или Mixin. Попробуйте отключить недавно добавленные моды.",
+            "Ошибка графического драйвера (OpenGL/GLFW). Обновите драйверы видеокарты или попробуйте переключить GPU/Zink.",
+            "Не удалось подключиться или проверить сессию аккаунта. Проверьте аккаунт и подключение к сети.",
+        ];
+        for key in keys {
+            for lang in langs {
+                let translated = i18n::translate(key, lang);
+                assert!(!translated.is_empty(), "Empty translation for '{}' in {}", key, lang);
+                if lang != "Українська (UA)" || key != "Выбрано:" {
+                    assert_ne!(
+                        translated, key,
+                        "Missing translation for '{}' in {}",
+                        key, lang
+                    );
+                }
+            }
+        }
     }
 }

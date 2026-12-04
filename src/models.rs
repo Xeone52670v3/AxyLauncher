@@ -1583,6 +1583,16 @@ pub struct ModrinthHit {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct ModrinthDependency {
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub dependency_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct ModrinthVersion {
     pub id: String,
     pub name: String,
@@ -1590,6 +1600,8 @@ pub struct ModrinthVersion {
     pub game_versions: Vec<String>,
     pub loaders: Vec<String>,
     pub files: Vec<ModrinthFile>,
+    #[serde(default)]
+    pub dependencies: Vec<ModrinthDependency>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

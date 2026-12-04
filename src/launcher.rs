@@ -2541,11 +2541,69 @@ fn probe_java_version_and_arch(java_bin: &Path) -> (String, String) {
     ("unknown".to_string(), arch)
 }
 
+/// Inspect the tail of a game log and return a localized i18n key describing the most likely crash cause.
+pub fn analyze_crash_logs(lines: &[String]) -> Option<&'static str> {
+    let start = lines.len().saturating_sub(250);
+    let tail = &lines[start..];
+    for line in tail.iter().rev() {
+        let low = line.to_lowercase();
+        if low.contains("outofmemoryerror")
+            || low.contains("insufficient memory for the java runtime")
+        {
+            return Some(
+                "Нехватка оперативной памяти (OutOfMemoryError). Увеличьте максимум RAM в настройках сборки.",
+            );
+        }
+        if low.contains("unsupportedclassversionerror")
+            || low.contains("compiled by a more recent version of the java runtime")
+        {
+            return Some(
+                "Несовместимая версия Java (UnsupportedClassVersionError). Выберите подходящую Java в настройках.",
+            );
+        }
+        if low.contains("modresolutionexception")
+            || low.contains("missing or unsupported mandatory dependencies")
+            || low.contains("missingmodexception")
+            || (low.contains("requires any version of") && low.contains("missing"))
+        {
+            return Some(
+                "Отсутствует обязательная зависимость мода. Проверьте список модов и установите недостающую библиотеку.",
+            );
+        }
+        if low.contains("mixinapplyerror")
+            || low.contains("mixintransformererror")
+            || low.contains("invalidmixinexception")
+            || low.contains("incompatible mods found")
+        {
+            return Some(
+                "Конфликт модов или Mixin. Попробуйте отключить недавно добавленные моды.",
+            );
+        }
+        if low.contains("glfw error")
+            || low.contains("pixel format not accelerated")
+            || low.contains("glxbadfbconfig")
+            || low.contains("failed to create window")
+        {
+            return Some(
+                "Ошибка графического драйвера (OpenGL/GLFW). Обновите драйверы видеокарты или попробуйте переключить GPU/Zink.",
+            );
+        }
+        if low.contains("invalidsessionexception")
+            || low.contains("failed to verify username")
+            || low.contains("authenticationexception")
+        {
+            return Some(
+                "Не удалось подключиться или проверить сессию аккаунта. Проверьте аккаунт и подключение к сети.",
+            );
+        }
+    }
+    None
+}
+
 /// Scan managed launcher Java installations and system JVM directories (like FreesmLauncher Java -> Installations)
 pub fn scan_java_installations(java_dir: &Path) -> Vec<JavaInstallationInfo> {
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let bin_name = if cfg!(windows) { "java.exe" } else { "java" };
 
     // 1. Scan managed java_dir
     if let Ok(entries) = std::fs::read_dir(java_dir) {

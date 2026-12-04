@@ -63,12 +63,18 @@ impl DiscordRpcController {
         }
         let (details, state) = match selected_inst {
             Some((name, mc, loader)) => (
-                "В меню AxyLauncher".to_string(),
-                format!("Выбрано: {} ({} • {})", name, mc, loader),
+                crate::i18n::translate_current("В меню AxyLauncher").to_string(),
+                format!(
+                    "{} {} ({} • {})",
+                    crate::i18n::translate_current("Выбрано:"),
+                    name,
+                    mc,
+                    loader
+                ),
             ),
             None => (
-                "В меню AxyLauncher".to_string(),
-                "Выбор сборки Minecraft".to_string(),
+                crate::i18n::translate_current("В меню AxyLauncher").to_string(),
+                crate::i18n::translate_current("Выбор сборки Minecraft").to_string(),
             ),
         };
         let cid = custom_client_id.trim();
@@ -102,7 +108,11 @@ impl DiscordRpcController {
             .unwrap_or(0);
         let cid = custom_client_id.trim();
         let _ = self.inner.tx.send(RpcMsg::Set(DiscordActivity {
-            details: format!("Играет: {}", inst_name),
+            details: format!(
+                "{} {}",
+                crate::i18n::translate_current("Играет:"),
+                inst_name
+            ),
             state: format!("Minecraft {} • {}", mc_version, loader),
             start_timestamp: now_ts,
             custom_client_id: if cid.is_empty() {

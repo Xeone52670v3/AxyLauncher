@@ -36,6 +36,14 @@ fn resolve_image_ext(bytes: &[u8], content_type: Option<&str>, url: &str) -> Opt
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ModDownloadPlan {
+    pub filename: String,
+    pub url: String,
+    pub required_deps: Vec<(Option<String>, Option<String>)>,
+    pub incompatible_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CatalogFilter {
     pub sort_key: String,        // "relevance", "downloads", "follows", "updated", "newest", "popularity"
@@ -681,6 +689,18 @@ impl MetaClient {
         mc_version: &str,
         loader: &LoaderType,
     ) -> Result<(String, String)> {
+        let plan = self
+            .fetch_modrinth_download_with_deps(project_id, mc_version, loader)
+            .await?;
+        Ok((plan.filename, plan.url))
+    }
+
+    pub async fn fetch_modrinth_download_with_deps(
+        &self,
+        project_id: &str,
+        mc_version: &str,
+        loader: &LoaderType,
+    ) -> Result<ModDownloadPlan> {
         let url = format!("https://api.modrinth.com/v2/project/{}/version", project_id);
         let resp = self
             .http
@@ -724,6 +744,48 @@ impl MetaClient {
             .or_else(|| chosen.files.first())
             .context("У версии проекта отсутствуют файлы")?;
 
+        let mut required_deps = Vec::new();
+        let mut incompatible_ids = Vec::new();
+        for dep in &chosen.dependencies {
+            match dep.dependency_type.as_str() {
+                "required" => {
+                    if dep.project_id.is_some() || dep.version_id.is_some() {
+                        required_deps.push((dep.project_id.clone(), dep.version_id.clone()));
+                    }
+                }
+                "incompatible" => {
+                    if let Some(ref pid) = dep.project_id {
+                        incompatible_ids.push(pid.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(ModDownloadPlan {
+            filename: file.filename.clone(),
+            url: file.url.clone(),
+            required_deps,
+            incompatible_ids,
+        })
+    }
+
+    pub async fn fetch_modrinth_version_by_id(&self, version_id: &str) -> Result<(String, String)> {
+        let url = format!("https://api.modrinth.com/v2/version/{}", version_id);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .context("Ошибка получения версии зависимости с Modrinth")?
+            .error_for_status()?;
+        let ver: ModrinthVersion = resp.json().await?;
+        let file = ver
+            .files
+            .iter()
+            .find(|f| f.primary)
+            .or_else(|| ver.files.first())
+            .context("У версии зависимости отсутствуют файлы")?;
         Ok((file.filename.clone(), file.url.clone()))
     }
 
@@ -2192,6 +2254,17 @@ impl MetaClient {
         mod_id: &str,
         mc_version: &str,
     ) -> Result<(String, String)> {
+        let plan = self
+            .fetch_curseforge_download_with_deps(mod_id, mc_version)
+            .await?;
+        Ok((plan.filename, plan.url))
+    }
+
+    pub async fn fetch_curseforge_download_with_deps(
+        &self,
+        mod_id: &str,
+        mc_version: &str,
+    ) -> Result<ModDownloadPlan> {
         let url = format!("https://api.curseforge.com/v1/mods/{}/files", mod_id);
         let mut req = self
             .http
@@ -2223,7 +2296,31 @@ impl MetaClient {
             .as_str()
             .unwrap_or("")
             .to_string();
-        Ok((fname, dl))
+
+        let mut required_deps = Vec::new();
+        let mut incompatible_ids = Vec::new();
+        if let Some(deps) = chosen["dependencies"].as_array() {
+            for dep in deps {
+                let rel_type = dep["relationType"].as_u64().unwrap_or(0);
+                if let Some(dep_mod_id) = dep["modId"].as_u64() {
+                    let dep_id_str = dep_mod_id.to_string();
+                    if rel_type == 3 {
+                        // RequiredDependency
+                        required_deps.push((Some(dep_id_str), None));
+                    } else if rel_type == 5 {
+                        // Incompatible
+                        incompatible_ids.push(dep_id_str);
+                    }
+                }
+            }
+        }
+
+        Ok(ModDownloadPlan {
+            filename: fname,
+            url: dl,
+            required_deps,
+            incompatible_ids,
+        })
     }
 
     /// Upload launcher/game log to mclo.gs (Prism/Freesm "Upload Log" feature)
