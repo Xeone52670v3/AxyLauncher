@@ -48,21 +48,196 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 slint::include_modules!();
 
-fn pick_native_directory(title: &str) -> Option<String> {
-    if cfg!(target_os = "windows") {
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{}'; if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}",
-            title.replace('\'', "")
-        );
-        return std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
+#[cfg(windows)]
+mod win_dialogs {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::OsStringExt;
+    use std::ptr;
+
+    type Hwnd = *mut c_void;
+    type Hinstance = *mut c_void;
+    type Bool = i32;
+    type Dword = u32;
+    type Uint = u32;
+
+    const OFN_PATHMUSTEXIST: Dword = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: Dword = 0x0000_1000;
+    const OFN_NOCHANGEDIR: Dword = 0x0000_0008;
+    const OFN_EXPLORER: Dword = 0x0008_0000;
+
+    const BIF_RETURNONLYFSDIRS: Uint = 0x0000_0001;
+    const BIF_NEWDIALOGSTYLE: Uint = 0x0000_0040;
+    const BIF_EDITBOX: Uint = 0x0000_0010;
+    const COINIT_APARTMENTTHREADED: Dword = 0x2;
+
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: Dword,
+        hwnd_owner: Hwnd,
+        h_instance: Hinstance,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: Dword,
+        n_filter_index: Dword,
+        lpstr_file: *mut u16,
+        n_max_file: Dword,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: Dword,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: Dword,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: *const c_void,
+        lp_template_name: *const u16,
+        pv_reserved: *mut c_void,
+        dw_reserved: Dword,
+        flags_ex: Dword,
     }
-    if cfg!(target_os = "macos") {
+
+    #[repr(C)]
+    struct BrowseInfoW {
+        hwnd_owner: Hwnd,
+        pidl_root: *const c_void,
+        psz_display_name: *mut u16,
+        lpsz_title: *const u16,
+        ul_flags: Uint,
+        lpfn: *const c_void,
+        l_param: isize,
+        i_image: i32,
+    }
+
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> Bool;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut c_void;
+        fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> Bool;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: Dword) -> i32;
+        fn CoUninitialize();
+        fn CoTaskMemFree(pv: *mut c_void);
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> Hwnd;
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn open_file(title: &str, filter_pairs: &[(&str, &str)]) -> Option<String> {
+        let mut filter_wide: Vec<u16> = Vec::new();
+        for (desc, pat) in filter_pairs {
+            filter_wide.extend(desc.encode_utf16());
+            filter_wide.push(0);
+            filter_wide.extend(pat.encode_utf16());
+            filter_wide.push(0);
+        }
+        filter_wide.push(0);
+
+        let title_wide = to_wide_null(title);
+        let mut file_buf = vec![0u16; 32_768];
+
+        unsafe {
+            let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let mut ofn: OpenFileNameW = std::mem::zeroed();
+            ofn.l_struct_size = std::mem::size_of::<OpenFileNameW>() as Dword;
+            ofn.hwnd_owner = GetForegroundWindow();
+            ofn.lpstr_filter = filter_wide.as_ptr();
+            ofn.n_filter_index = 1;
+            ofn.lpstr_file = file_buf.as_mut_ptr();
+            ofn.n_max_file = file_buf.len() as Dword;
+            ofn.lpstr_title = title_wide.as_ptr();
+            ofn.flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+            let ok = GetOpenFileNameW(&mut ofn) != 0;
+            if hr >= 0 {
+                CoUninitialize();
+            }
+            if !ok {
+                return None;
+            }
+        }
+
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+        if len == 0 {
+            return None;
+        }
+        let path = OsString::from_wide(&file_buf[..len]).to_string_lossy().to_string();
+        if path.trim().is_empty() {
+            None
+        } else {
+            Some(path)
+        }
+    }
+
+    pub fn open_directory(title: &str) -> Option<String> {
+        let title_wide = to_wide_null(title);
+        let mut display_buf = vec![0u16; 1024];
+        let mut path_buf = vec![0u16; 32_768];
+
+        unsafe {
+            let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let mut bi: BrowseInfoW = std::mem::zeroed();
+            bi.hwnd_owner = GetForegroundWindow();
+            bi.psz_display_name = display_buf.as_mut_ptr();
+            bi.lpsz_title = title_wide.as_ptr();
+            bi.ul_flags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+
+            let pidl = SHBrowseForFolderW(&mut bi);
+            let mut result = None;
+            if !pidl.is_null() {
+                if SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0 {
+                    let len = path_buf.iter().position(|&c| c == 0).unwrap_or(0);
+                    if len > 0 {
+                        let s = OsString::from_wide(&path_buf[..len])
+                            .to_string_lossy()
+                            .to_string();
+                        if !s.trim().is_empty() {
+                            result = Some(s);
+                        }
+                    }
+                }
+                CoTaskMemFree(pidl);
+            }
+            if hr >= 0 {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+}
+
+fn load_slint_image_any(path: &std::path::Path) -> Option<slint::Image> {
+    if let Ok(img) = slint::Image::load_from_path(path) {
+        return Some(img);
+    }
+    let dyn_img = image::open(path).ok()?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut pixel_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    pixel_buf.make_mut_bytes().copy_from_slice(rgba.as_raw());
+    Some(slint::Image::from_rgba8(pixel_buf))
+}
+
+fn pick_native_directory(title: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        return win_dialogs::open_directory(title);
+    }
+    #[cfg(target_os = "macos")]
+    {
         let script = format!(
             "POSIX path of (choose folder with prompt \"{}\")",
             title.replace('"', "")
@@ -75,47 +250,47 @@ fn pick_native_directory(title: &str) -> Option<String> {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty());
     }
-    std::process::Command::new("zenity")
-        .args([
-            "--file-selection",
-            "--directory",
-            &format!("--title={}", title),
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .or_else(|| {
-            std::process::Command::new("kdialog")
-                .args(["--getexistingdirectory", "."])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-        })
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-fn pick_native_file(title: &str, png_only: bool) -> Option<String> {
-    if cfg!(target_os = "windows") {
-        let filter = if png_only {
-            "PNG Images (*.png)|*.png|All Files (*.*)|*.*"
-        } else {
-            "All Files (*.*)|*.*"
-        };
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Title = '{}'; $f.Filter = '{}'; if ($f.ShowDialog() -eq 'OK') {{ Write-Output $f.FileName }}",
-            title.replace('\'', ""),
-            filter
-        );
-        return std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--directory",
+                &format!("--title={}", title),
+            ])
             .output()
             .ok()
             .filter(|o| o.status.success())
+            .or_else(|| {
+                std::process::Command::new("kdialog")
+                    .args(["--getexistingdirectory", "."])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+            })
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
     }
-    if cfg!(target_os = "macos") {
+}
+
+fn pick_native_file(title: &str, png_only: bool) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let filters: &[(&str, &str)] = if png_only {
+            &[("PNG Images (*.png)", "*.png"), ("All Files (*.*)", "*.*")]
+        } else {
+            &[
+                ("All Files (*.*)", "*.*"),
+                (
+                    "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)",
+                    "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif",
+                ),
+            ]
+        };
+        return win_dialogs::open_file(title, filters);
+    }
+    #[cfg(target_os = "macos")]
+    {
         let script = format!(
             "POSIX path of (choose file with prompt \"{}\")",
             title.replace('"', "")
@@ -128,31 +303,34 @@ fn pick_native_file(title: &str, png_only: bool) -> Option<String> {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty());
     }
-    let mut z_args = vec![
-        "--file-selection".to_string(),
-        format!("--title={}", title),
-    ];
-    if png_only {
-        z_args.push("--file-filter=PNG (*.png) | *.png".to_string());
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let mut z_args = vec![
+            "--file-selection".to_string(),
+            format!("--title={}", title),
+        ];
+        if png_only {
+            z_args.push("--file-filter=PNG (*.png) | *.png".to_string());
+        }
+        std::process::Command::new("zenity")
+            .args(&z_args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .or_else(|| {
+                let mut k_args = vec!["--getopenfilename", "."];
+                if png_only {
+                    k_args.push("*.png | PNG Skins");
+                }
+                std::process::Command::new("kdialog")
+                    .args(&k_args)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+            })
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
     }
-    std::process::Command::new("zenity")
-        .args(&z_args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .or_else(|| {
-            let mut k_args = vec!["--getopenfilename", "."];
-            if png_only {
-                k_args.push("*.png | PNG Skins");
-            }
-            std::process::Command::new("kdialog")
-                .args(&k_args)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-        })
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 fn get_config_dir() -> PathBuf {
@@ -272,6 +450,11 @@ fn sync_log_limits_from_cfg(cfg: &LauncherConfig) {
     LOG_STOP_ON_OVERFLOW.store(cfg.stop_logging_on_overflow, Ordering::Relaxed);
 }
 
+static LOG_UI_FLUSH_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static INST_LOG_UI_FLUSH_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn append_log_to_ui(
     weak: &slint::Weak<MainWindow>,
     log_buf: &Arc<Mutex<Vec<String>>>,
@@ -281,6 +464,8 @@ fn append_log_to_ui(
     let max_lines = LOG_MAX_LINES.load(Ordering::Relaxed).max(100);
     let stop_overflow = LOG_STOP_ON_OVERFLOW.load(Ordering::Relaxed);
     let rendered_line = msg.trim_end_matches('\n').to_string();
+    let is_game_stream = rendered_line.starts_with("[STDOUT]")
+        || rendered_line.starts_with("[STDERR]");
     {
         let mut buf = log_buf.lock().unwrap();
         if stop_overflow && buf.len() >= max_lines {
@@ -292,27 +477,41 @@ fn append_log_to_ui(
             buf.drain(0..excess);
         }
     }
-    let weak = weak.clone();
-    let log_buf = log_buf.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = weak.upgrade() {
-            let filter_idx = ui.get_console_filter_idx();
-            let text = {
-                let buf = log_buf.lock().unwrap();
-                render_filtered_log(&buf, filter_idx)
-            };
-            let lower = rendered_line.to_lowercase();
-            let is_err = lower.contains("ошибка")
-                || lower.contains("error")
-                || lower.contains("exception")
-                || lower.contains("fatal")
-                || lower.contains("⚠")
-                || lower.contains("[stderr]");
-            ui.set_console_log(SharedString::from(text));
-            ui.set_status_is_error(is_err);
-            ui.set_status_text(SharedString::from(rendered_line));
-        }
-    });
+
+    // Update bottom status bar only for launcher messages, never for raw game [STDOUT]/[STDERR] spam
+    if !is_game_stream {
+        let weak_st = weak.clone();
+        let status_line = rendered_line.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak_st.upgrade() {
+                let lower = status_line.to_lowercase();
+                let is_err = lower.contains("ошибка")
+                    || lower.contains("error")
+                    || lower.contains("exception")
+                    || lower.contains("fatal")
+                    || lower.contains("⚠");
+                ui.set_status_is_error(is_err);
+                ui.set_status_text(SharedString::from(status_line));
+            }
+        });
+    }
+
+    // Coalesce console text updates so high-volume Minecraft stdout never starves the UI event loop
+    if !LOG_UI_FLUSH_PENDING.swap(true, Ordering::AcqRel) {
+        let weak = weak.clone();
+        let log_buf = log_buf.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            LOG_UI_FLUSH_PENDING.store(false, Ordering::Release);
+            if let Some(ui) = weak.upgrade() {
+                let filter_idx = ui.get_console_filter_idx();
+                let text = {
+                    let buf = log_buf.lock().unwrap();
+                    render_filtered_log(&buf, filter_idx)
+                };
+                ui.set_console_log(SharedString::from(text));
+            }
+        });
+    }
 }
 
 fn append_instance_log_to_ui(
@@ -345,21 +544,24 @@ fn append_instance_log_to_ui(
     if !is_selected {
         return;
     }
-    let weak = weak.clone();
-    let instance_logs = instance_logs.clone();
-    let inst_id_owned = inst_id.to_string();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = weak.upgrade() {
-            let filter_idx = ui.get_instance_console_filter_idx();
-            let text = {
-                let map = instance_logs.lock().unwrap();
-                map.get(&inst_id_owned)
-                    .map(|buf| render_filtered_log(buf, filter_idx))
-                    .unwrap_or_default()
-            };
-            ui.set_instance_console_log(SharedString::from(text));
-        }
-    });
+    if !INST_LOG_UI_FLUSH_PENDING.swap(true, Ordering::AcqRel) {
+        let weak = weak.clone();
+        let instance_logs = instance_logs.clone();
+        let inst_id_owned = inst_id.to_string();
+        let _ = slint::invoke_from_event_loop(move || {
+            INST_LOG_UI_FLUSH_PENDING.store(false, Ordering::Release);
+            if let Some(ui) = weak.upgrade() {
+                let filter_idx = ui.get_instance_console_filter_idx();
+                let text = {
+                    let map = instance_logs.lock().unwrap();
+                    map.get(&inst_id_owned)
+                        .map(|buf| render_filtered_log(buf, filter_idx))
+                        .unwrap_or_default()
+                };
+                ui.set_instance_console_log(SharedString::from(text));
+            }
+        });
+    }
 }
 
 fn sync_instance_console_to_ui(
@@ -1221,7 +1423,7 @@ fn sync_cat_image(ui: &MainWindow, cfg: &LauncherConfig) {
 fn sync_custom_bg_images(ui: &MainWindow, cfg: &LauncherConfig) {
     if !cfg.custom_bg_launcher_path.trim().is_empty() {
         let p = PathBuf::from(cfg.custom_bg_launcher_path.trim());
-        if let Ok(img) = slint::Image::load_from_path(&p) {
+        if let Some(img) = load_slint_image_any(&p) {
             ui.set_custom_bg_launcher_image(img);
             ui.set_has_launcher_bg_image(true);
         } else {
@@ -1233,7 +1435,7 @@ fn sync_custom_bg_images(ui: &MainWindow, cfg: &LauncherConfig) {
 
     if !cfg.custom_bg_instances_path.trim().is_empty() {
         let p = PathBuf::from(cfg.custom_bg_instances_path.trim());
-        if let Ok(img) = slint::Image::load_from_path(&p) {
+        if let Some(img) = load_slint_image_any(&p) {
             ui.set_custom_bg_instances_image(img);
             ui.set_has_instances_bg_image(true);
         } else {
@@ -1244,9 +1446,106 @@ fn sync_custom_bg_images(ui: &MainWindow, cfg: &LauncherConfig) {
     }
 }
 
+#[cfg(windows)]
+fn detect_windows_system_fonts() -> Vec<String> {
+    use std::collections::BTreeSet;
+    use std::ffi::c_void;
+
+    const DEFAULT_CHARSET: u8 = 1;
+
+    #[repr(C)]
+    struct LogFontW {
+        lf_height: i32,
+        lf_width: i32,
+        lf_escapement: i32,
+        lf_orientation: i32,
+        lf_weight: i32,
+        lf_italic: u8,
+        lf_underline: u8,
+        lf_strike_out: u8,
+        lf_char_set: u8,
+        lf_out_precision: u8,
+        lf_clip_precision: u8,
+        lf_quality: u8,
+        lf_pitch_and_family: u8,
+        lf_face_name: [u16; 32],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn EnumFontFamiliesExW(
+            hdc: *mut c_void,
+            lp_logfont: *mut LogFontW,
+            lp_proc: unsafe extern "system" fn(*const LogFontW, *const c_void, u32, isize) -> i32,
+            l_param: isize,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn enum_proc(
+        lf: *const LogFontW,
+        _tm: *const c_void,
+        _font_type: u32,
+        l_param: isize,
+    ) -> i32 {
+        if lf.is_null() || l_param == 0 {
+            return 1;
+        }
+        let set = &mut *(l_param as *mut BTreeSet<String>);
+        let face = &(*lf).lf_face_name;
+        let len = face.iter().position(|&c| c == 0).unwrap_or(face.len());
+        let name = String::from_utf16_lossy(&face[..len]).trim().to_string();
+        if !name.is_empty() && !name.starts_with('@') && name.len() <= 64 {
+            let lower = name.to_ascii_lowercase();
+            // Skip symbol-only fonts that render illegible icons instead of text
+            if !lower.contains("wingdings")
+                && !lower.contains("webdings")
+                && !lower.contains("symbol")
+                && !lower.contains("marlett")
+                && !lower.contains("holomdl2")
+                && !lower.contains("segoe mdl2")
+                && !lower.contains("segoe fluent")
+            {
+                set.insert(name);
+            }
+        }
+        1
+    }
+
+    let mut set = BTreeSet::new();
+    unsafe {
+        let hdc = GetDC(std::ptr::null_mut());
+        if !hdc.is_null() {
+            let mut lf: LogFontW = std::mem::zeroed();
+            lf.lf_char_set = DEFAULT_CHARSET;
+            EnumFontFamiliesExW(
+                hdc,
+                &mut lf,
+                enum_proc,
+                &mut set as *mut BTreeSet<String> as isize,
+                0,
+            );
+            ReleaseDC(std::ptr::null_mut(), hdc);
+        }
+    }
+    set.into_iter().collect()
+}
+
 fn detect_system_fonts() -> Vec<String> {
     use std::collections::BTreeSet;
     let mut set = BTreeSet::new();
+    #[cfg(target_os = "windows")]
+    {
+        for f in detect_windows_system_fonts() {
+            set.insert(f);
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         if let Ok(out) = std::process::Command::new("fc-list")
@@ -1326,7 +1625,13 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     } else {
         cfg.ui_font_family.trim()
     };
+    let prev_ui_font = ui.global::<M3>().get_ui_font().to_string();
     ui.global::<M3>().set_ui_font(ui_font_eff.into());
+    if prev_ui_font != ui_font_eff {
+        // Force Slint to re-measure all Text elements & parent pill/button layouts with the new font metrics
+        let tr = ui.global::<Tr>();
+        tr.set_rev(tr.get_rev().wrapping_add(1));
+    }
     ui.set_setting_ui_font(
         if ui_font_eff.is_empty() {
             "Системный"
@@ -1504,6 +1809,9 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_language(cfg.language.clone().into());
     ui.set_setting_use_system_locale(cfg.use_system_locale);
     ui.set_setting_use_lang_formats(cfg.use_language_for_formats);
+    ui.set_setting_date_format(cfg.date_format.clone().into());
+    ui.set_setting_time_format_12h(cfg.time_format_12h);
+    ui.set_setting_number_format(cfg.number_format.clone().into());
     ui.set_setting_default_data_root(get_data_dir().to_string_lossy().to_string().into());
     ui.set_setting_data_root_dir(cfg.data_root_dir.clone().into());
     ui.set_setting_instances_dir(cfg.instances_dir.clone().into());
@@ -2711,14 +3019,30 @@ fn main() -> Result<()> {
                         if filter_idx == 2 {
                             Ok(Vec::new())
                         } else {
-                            meta.fetch_mojang_news().await
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(18),
+                                meta.fetch_mojang_news(),
+                            )
+                            .await
+                            {
+                                Ok(res) => res,
+                                Err(_) => Err(anyhow::anyhow!("Таймаут загрузки новостей Mojang")),
+                            }
                         }
                     },
                     async {
                         if filter_idx == 1 || custom_url.trim().is_empty() {
                             Ok(Vec::new())
                         } else {
-                            meta.fetch_custom_news(&custom_url).await
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(18),
+                                meta.fetch_custom_news(&custom_url),
+                            )
+                            .await
+                            {
+                                Ok(res) => res,
+                                Err(_) => Err(anyhow::anyhow!("Таймаут загрузки новостей")),
+                            }
                         }
                     }
                 );
@@ -2772,7 +3096,7 @@ fn main() -> Result<()> {
                         if let Some(path) = meta_p.download_cached_icon(&url, &cd).await {
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w_p.upgrade() {
-                                    if let Ok(img) = slint::Image::load_from_path(&path) {
+                                    if let Some(img) = load_slint_image_any(&path) {
                                         let model = ui.get_news_items();
                                         if let Some(mut row) = model.row_data(idx) {
                                             row.image = img;
@@ -5964,6 +6288,9 @@ fn main() -> Result<()> {
                 cfg.language = ui.get_setting_language().to_string();
                 cfg.use_system_locale = ui.get_setting_use_system_locale();
                 cfg.use_language_for_formats = ui.get_setting_use_lang_formats();
+                cfg.date_format = ui.get_setting_date_format().to_string();
+                cfg.time_format_12h = ui.get_setting_time_format_12h();
+                cfg.number_format = ui.get_setting_number_format().to_string();
                 cfg.data_root_dir = ui.get_setting_data_root_dir().trim().to_string();
                 cfg.instances_dir = ui.get_setting_instances_dir().trim().to_string();
                 cfg.mods_dir = ui.get_setting_mods_dir().trim().to_string();
@@ -6323,7 +6650,7 @@ fn main() -> Result<()> {
                                     ui.set_setting_cat_custom_path(chosen_c.clone().into());
                                     ui.set_setting_enable_cat_pack(true);
                                     ui.set_setting_cat_preset(5);
-                                    if let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&chosen_c)) {
+                                    if let Some(img) = load_slint_image_any(std::path::Path::new(&chosen_c)) {
                                         ui.set_cat_pack_image(img);
                                         ui.set_has_cat_image(true);
                                     }
@@ -6331,7 +6658,7 @@ fn main() -> Result<()> {
                                 "bg_launcher" => {
                                     ui.set_setting_bg_launcher_path(chosen_c.clone().into());
                                     ui.set_setting_enable_custom_bg(true);
-                                    if let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&chosen_c)) {
+                                    if let Some(img) = load_slint_image_any(std::path::Path::new(&chosen_c)) {
                                         ui.set_custom_bg_launcher_image(img);
                                         ui.set_has_launcher_bg_image(true);
                                     }
@@ -6339,7 +6666,7 @@ fn main() -> Result<()> {
                                 "bg_instances" => {
                                     ui.set_setting_bg_instances_path(chosen_c.clone().into());
                                     ui.set_setting_enable_custom_bg(true);
-                                    if let Ok(img) = slint::Image::load_from_path(std::path::Path::new(&chosen_c)) {
+                                    if let Some(img) = load_slint_image_any(std::path::Path::new(&chosen_c)) {
                                         ui.set_custom_bg_instances_image(img);
                                         ui.set_has_instances_bg_image(true);
                                     }
@@ -8488,7 +8815,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.3.0"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.3.1"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

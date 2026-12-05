@@ -743,6 +743,12 @@ pub struct LauncherConfig {
     pub use_system_locale: bool,
     #[serde(default = "default_true")]
     pub use_language_for_formats: bool,
+    #[serde(default = "default_date_format")]
+    pub date_format: String,
+    #[serde(default)]
+    pub time_format_12h: bool,
+    #[serde(default = "default_number_format")]
+    pub number_format: String,
 
     // Configurable Launcher Folders (exact FreesmLauncher LauncherPage -> Features -> Folders!)
     #[serde(default)]
@@ -1076,6 +1082,8 @@ fn default_permgen() -> u32 { 128 }
 fn default_paste_type() -> String { "mclo.gs".to_string() }
 fn default_assets_url() -> String { "https://resources.download.minecraft.net".to_string() }
 fn default_lang() -> String { "English (US)".to_string() }
+fn default_date_format() -> String { "DD.MM.YYYY".to_string() }
+fn default_number_format() -> String { "1 234,56".to_string() }
 fn default_sort() -> String { "По имени".to_string() }
 fn default_meta_url() -> String { DEFAULT_FREESM_META_URL.to_string() }
 fn default_horizon_repo_url() -> String { "https://api.github.com/repos/horizon-rust/horizon/releases".to_string() }
@@ -1099,6 +1107,9 @@ impl Default for LauncherConfig {
             language: default_lang(),
             use_system_locale: false,
             use_language_for_formats: true,
+            date_format: default_date_format(),
+            time_format_12h: false,
+            number_format: default_number_format(),
             data_root_dir: String::new(),
             instances_dir: default_instances_dir(),
             mods_dir: default_mods_dir(),

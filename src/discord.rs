@@ -141,8 +141,115 @@ impl IpcStream for std::os::unix::net::UnixStream {
 }
 
 #[cfg(windows)]
-impl IpcStream for std::fs::File {
-    fn set_nonblocking_mode(&mut self, _nonblocking: bool) {}
+mod win_pipe {
+    use super::IpcStream;
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::time::{Duration, Instant};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn PeekNamedPipe(
+            h_named_pipe: *mut c_void,
+            lp_buffer: *mut c_void,
+            n_buffer_size: u32,
+            lp_bytes_read: *mut u32,
+            lp_total_bytes_avail: *mut u32,
+            lp_bytes_left_this_message: *mut u32,
+        ) -> i32;
+        fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
+    }
+
+    pub fn wait_named_pipe(pipe_path: &str, timeout_ms: u32) -> bool {
+        let wide: Vec<u16> = pipe_path.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) != 0 }
+    }
+
+    pub struct WinPipeStream {
+        file: File,
+        nonblocking: bool,
+        read_timeout: Option<Duration>,
+    }
+
+    impl WinPipeStream {
+        pub fn new(file: File) -> Self {
+            Self {
+                file,
+                nonblocking: false,
+                read_timeout: Some(Duration::from_millis(2000)),
+            }
+        }
+
+        fn peek_avail(&self) -> io::Result<u32> {
+            let mut avail: u32 = 0;
+            let ok = unsafe {
+                PeekNamedPipe(
+                    self.file.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut avail,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(avail)
+            }
+        }
+    }
+
+    impl Read for WinPipeStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.nonblocking {
+                let avail = self.peek_avail()?;
+                if avail == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "Named pipe has no data available",
+                    ));
+                }
+                return self.file.read(buf);
+            }
+
+            if let Some(timeout) = self.read_timeout {
+                let start = Instant::now();
+                loop {
+                    let avail = self.peek_avail()?;
+                    if avail > 0 {
+                        return self.file.read(buf);
+                    }
+                    if start.elapsed() >= timeout {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "Timed out waiting for Discord IPC pipe",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+            }
+
+            self.file.read(buf)
+        }
+    }
+
+    impl Write for WinPipeStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.file.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    impl IpcStream for WinPipeStream {
+        fn set_nonblocking_mode(&mut self, nonblocking: bool) {
+            self.nonblocking = nonblocking;
+        }
+    }
 }
 
 /// Enumerate all candidate Discord IPC socket paths on Linux (native, Flatpak, Vesktop, ArmCord, Snap, /tmp) & macOS.
@@ -295,16 +402,28 @@ fn open_discord_ipc(custom_client_id: Option<&str>) -> Option<(Box<dyn IpcStream
         for cid in ids_to_try {
             for i in 0..10 {
                 let pipe_path = format!(r"\\.\pipe\discord-ipc-{}", i);
-                if let Ok(mut f) = std::fs::OpenOptions::new()
+                let opened = std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
                     .open(&pipe_path)
-                {
+                    .or_else(|err| {
+                        // ERROR_PIPE_BUSY (231): wait briefly and retry once
+                        if err.raw_os_error() == Some(231) && win_pipe::wait_named_pipe(&pipe_path, 600) {
+                            std::fs::OpenOptions::new()
+                                .read(true)
+                                .write(true)
+                                .open(&pipe_path)
+                        } else {
+                            Err(err)
+                        }
+                    });
+                if let Ok(f) = opened {
+                    let mut stream = win_pipe::WinPipeStream::new(f);
                     let hs = json!({ "v": 1, "client_id": cid }).to_string();
-                    if write_ipc_frame(&mut f, 0, &hs).is_ok() {
-                        if let Ok((op, body)) = read_ipc_frame(&mut f) {
+                    if write_ipc_frame(&mut stream, 0, &hs).is_ok() {
+                        if let Ok((op, body)) = read_ipc_frame(&mut stream) {
                             if op == 1 && !is_ipc_error_frame(&body) {
-                                return Some((Box::new(f), cid.to_string()));
+                                return Some((Box::new(stream), cid.to_string()));
                             }
                         }
                     }

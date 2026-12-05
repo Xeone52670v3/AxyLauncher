@@ -785,7 +785,14 @@ where
             .spawn()
             .with_context(|| format!("Не удалось запустить Horizon: {}", exec_path.display()))?;
 
-        prog_cb(1.0, format!("Horizon {} запущен!", tag));
+        prog_cb(
+            0.0,
+            format!(
+                "Horizon {} {}",
+                tag,
+                crate::i18n::translate_current("запущен!")
+            ),
+        );
         stream_child_logs(&mut child, log_cb.clone());
         let exit_code = tokio::select! {
             status = child.wait() => {
@@ -2215,7 +2222,14 @@ where
             )
         })?;
 
-    prog_cb(1.0, format!("Minecraft {} запущен!", instance.mc_version));
+    prog_cb(
+        0.0,
+        format!(
+            "Minecraft {} {}",
+            instance.mc_version,
+            crate::i18n::translate_current("запущен!")
+        ),
+    );
     stream_child_logs(&mut child, log_cb.clone());
 
     // Start FreesmLauncher automatic in-game screenshot -> clipboard watcher!
