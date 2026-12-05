@@ -2154,6 +2154,12 @@ export component MainWindow inherits Window {
     in-out property <int> setting-close-action-mode: 0; // 0=Спрашивать, 1=В трей, 2=Закрывать
     in-out property <bool> show-close-confirm-modal: false;
     in-out property <bool> close-confirm-remember: false;
+    in-out property <bool> show-unsaved-settings-modal: false;
+    in-out property <int> pending-tab-after-settings: 0;
+    in-out property <bool> setting-allow-multi-instance: false;
+    in-out property <string> setting-shared-mc-config-path: "";
+    in-out property <bool> new-inst-use-shared-config: false;
+    in-out property <bool> edit-use-shared-config: false;
     in-out property <bool> setting-show-news-toolbar: true;
     in-out property <bool> setting-use-native-file-dialog: true;
     in-out property <bool> setting-discord-rpc-launcher: true;
@@ -2296,7 +2302,9 @@ export component MainWindow inherits Window {
     callback open-edit-instance();
     callback save-instance-settings();
     callback confirm-rename-folder(bool, bool); // (do_rename, remember_choice)
-    callback confirm-close-action(int, bool); // (action: 1=tray, 2=quit; remember_choice)
+    callback confirm-close-action(int, bool);
+    callback request-tab-switch(int);
+    callback discard-unsaved-settings(); // (action: 1=tray, 2=quit; remember_choice)
     callback sync-instance-folder-name();
     callback randomize-edit-icon();
     callback randomize-new-icon();
@@ -2535,7 +2543,7 @@ export component MainWindow inherits Window {
                         svg-path: "M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z";
                         managed-pill: true;
                         active: !root.show-folders-menu && (root.active-tab == 0 || root.active-tab == 5);
-                        clicked => { root.show-folders-menu = false; root.active-tab = 0; }
+                        clicked => { root.show-folders-menu = false; root.request-tab-switch(0); }
                     }
 
                     tb-folders := M3ToolbarButton {
@@ -2560,8 +2568,7 @@ export component MainWindow inherits Window {
                         clip: true;
                         clicked => {
                             root.show-folders-menu = false;
-                            root.active-tab = 2;
-                            root.refresh-news(root.news-filter-idx);
+                            root.request-tab-switch(2);
                         }
                     }
 
@@ -2580,7 +2587,7 @@ export component MainWindow inherits Window {
                         svg-path: "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM7.5 17l-1.41-1.41L9.67 12 6.09 8.41 7.5 7l5 5-5 5zm9.5 0h-5v-2h5v2z";
                         managed-pill: true;
                         active: !root.show-folders-menu && root.active-tab == 4;
-                        clicked => { root.show-folders-menu = false; root.active-tab = 4; }
+                        clicked => { root.show-folders-menu = false; root.request-tab-switch(4); }
                     }
                 }
 
@@ -2661,8 +2668,8 @@ export component MainWindow inherits Window {
                         acc-t := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.active-tab = 1;
-                                root.refresh-patcher-versions(root.setting-auth-backend-idx);
+                                root.show-folders-menu = false;
+                                root.request-tab-switch(1);
                             }
                         }
                     }
@@ -3047,11 +3054,11 @@ export component MainWindow inherits Window {
                             if root.setting-show-playtime-instances : Text { text: root.selected-instance-playtime == "Готов" ? Tr.t("Готов") : root.selected-instance-playtime; color: M3.success; font-size: 11px; font-weight: 600; horizontal-alignment: center; }
                         }
 
-                        if !root.is-game-running : M3PrimaryButton {
+                        if !root.is-game-running || root.setting-allow-multi-instance : M3PrimaryButton {
                             btn-height: 46px;
-                            text: root.is-busy ? Tr.t("Подготовка...") : Tr.t("Запустить");
+                            text: (root.is-busy && !root.is-game-running) ? Tr.t("Подготовка...") : Tr.t("Запустить");
                             svg-path: "M8 5v14l11-7z";
-                            enabled: !root.is-busy;
+                            enabled: !root.is-busy || (root.is-game-running && root.setting-allow-multi-instance);
                             clicked => { root.launch-selected-instance(false); }
                         }
 
@@ -4309,6 +4316,7 @@ export component MainWindow inherits Window {
                                 padding: 14px;
                                 spacing: 8px;
                                 M3Switch { label: Tr.t("Окно игры (переопределить)"); checked <=> root.edit-override-window; }
+                                M3Switch { label: Tr.t("Общий конфиг Minecraft (options.txt по ссылке)"); checked <=> root.edit-use-shared-config; }
                                 if root.edit-override-window : VerticalLayout {
                                     spacing: 8px;
                                     HorizontalLayout {
@@ -6131,6 +6139,25 @@ export component MainWindow inherits Window {
                                         M3Switch { label: Tr.t("Скрывать лаунчер при открытии окна игры"); checked <=> root.setting-close-after-launch; }
                                         M3Switch { label: Tr.t("Закрывать лаунчер после закрытия окна игры"); checked <=> root.setting-quit-after-game-closed; }
                                         M3Switch { label: Tr.t("Копировать игровые скриншоты в буфер обмена (без модов)"); checked <=> root.setting-auto-copy-screenshots; }
+                                        M3Switch { label: Tr.t("Разрешить запуск нескольких экземпляров одновременно (2+ окон с 1 аккаунта)"); checked <=> root.setting-allow-multi-instance; }
+                                    }
+                                }
+
+                                Rectangle {
+                                    background: M3.surface-low;
+                                    border-radius: 22px;
+                                    border-width: 1px;
+                                    border-color: M3.outline-variant;
+                                    VerticalLayout {
+                                        padding: 18px;
+                                        spacing: 10px;
+                                        Text { text: Tr.t("Общий конфиг Minecraft (options.txt)"); color: M3.on-surface; font-size: 14px; font-weight: 700; }
+                                        Text { text: Tr.t("Сборки с включённым общим конфигом ссылаются на один файл options.txt (управление, графика, звук)."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            M3TextField { horizontal-stretch: 1; label: Tr.t("Путь к общему файлу options.txt"); text <=> root.setting-shared-mc-config-path; placeholder: "shared_options.txt"; }
+                                            VerticalLayout { alignment: end; M3Chip { text: Tr.t("Обзор"); clicked => { root.browse-file("shared_mc_config"); } } }
+                                        }
                                     }
                                 }
 
@@ -7835,6 +7862,11 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            M3Switch {
+                                label: Tr.t("Общий конфиг Minecraft (options.txt по ссылке)");
+                                checked <=> root.new-inst-use-shared-config;
+                            }
+
                             HorizontalLayout {
                                 height: 42px;
                                 vertical-stretch: 0;
@@ -8238,11 +8270,31 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.wizard-step == 1 : VerticalLayout {
+                    if root.wizard-step == 1 : M3ScrollView {
                         width: 100%;
                         height: 100%;
-                        spacing: 12px;
-                        alignment: start;
+                        content-spacing: 12px;
+
+                        Text {
+                            text: Tr.t("Укажите папку для хранения всех файлов лаунчера (сборки, моды, Java, миры). Оставьте пустым для пути по умолчанию:");
+                            color: M3.on-surface-variant;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            M3TextField {
+                                horizontal-stretch: 1;
+                                label: Tr.t("Папка хранения файлов лаунчера");
+                                text <=> root.setting-data-root-dir;
+                                placeholder: root.setting-default-data-root;
+                            }
+                            VerticalLayout { alignment: end; M3Chip { text: Tr.t("Обзор"); clicked => { root.browse-directory("data_root"); } } }
+                            VerticalLayout { alignment: end; M3Chip { text: Tr.t("Сбросить"); clicked => { root.setting-data-root-dir = ""; } } }
+                        }
+
+                        Rectangle { height: 1px; background: M3.outline-variant; }
+
                         Text {
                             text: Tr.t("Укажите выделяемую память и размер окна игры (нужная версия Java скачивается автоматически для каждой версии Minecraft):");
                             color: M3.on-surface-variant;
@@ -9085,13 +9137,32 @@ export component MainWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    alignment: end;
                     spacing: 10px;
-                    M3Chip {
-                        text: Tr.t("Отмена");
-                        clicked => { root.show-close-confirm-modal = false; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 42px;
+                        border-radius: 21px * M3.radius-scale;
+                        background: cancel-close-ta.pressed ? M3.surface-highest.darker(0.08) : (cancel-close-ta.has-hover ? M3.surface-highest : M3.surface-high);
+                        border-width: 1px;
+                        border-color: M3.outline-variant;
+                        animate background { duration: 140ms; }
+                        Text {
+                            text: Tr.t("Отмена");
+                            color: M3.on-surface;
+                            font-family: M3.ui-font;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        cancel-close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-close-confirm-modal = false; }
+                        }
                     }
                     M3PrimaryButton {
+                        horizontal-stretch: 1;
                         text: Tr.t("Свернуть в трей");
                         clicked => {
                             root.show-close-confirm-modal = false;
@@ -9099,11 +9170,112 @@ export component MainWindow inherits Window {
                         }
                     }
                     M3PrimaryButton {
+                        horizontal-stretch: 1;
                         danger: true;
                         text: Tr.t("Закрыть");
                         clicked => {
                             root.show-close-confirm-modal = false;
                             root.confirm-close-action(2, root.close-confirm-remember);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // UNSAVED SETTINGS CONFIRMATION MODAL
+    // ========================================================================
+    if root.show-unsaved-settings-modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000A8;
+        TouchArea { }
+
+        Rectangle {
+            width: min(parent.width - 40px, 500px);
+            height: 225px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: M3.surface;
+            border-radius: 28px;
+            border-width: 1.5px;
+            border-color: M3.primary;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+
+                    Text {
+                        text: Tr.t("Несохранённые настройки");
+                        color: M3.on-surface;
+                        font-size: 20px;
+                        font-weight: 800;
+                    }
+                    Text {
+                        text: Tr.t("У вас есть несохранённые изменения в настройках. Сохранить их перед выходом?");
+                        color: M3.on-surface-variant;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 42px;
+                        border-radius: 21px * M3.radius-scale;
+                        background: unsaved-cancel-ta.pressed ? M3.surface-highest.darker(0.08) : (unsaved-cancel-ta.has-hover ? M3.surface-highest : M3.surface-high);
+                        border-width: 1px;
+                        border-color: M3.outline-variant;
+                        animate background { duration: 140ms; }
+                        Text {
+                            text: Tr.t("Отмена");
+                            color: M3.on-surface;
+                            font-family: M3.ui-font;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        unsaved-cancel-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-unsaved-settings-modal = false; }
+                        }
+                    }
+                    M3PrimaryButton {
+                        horizontal-stretch: 1;
+                        danger: true;
+                        text: Tr.t("Не сохранять");
+                        clicked => {
+                            root.discard-unsaved-settings();
+                            root.show-unsaved-settings-modal = false;
+                            root.active-tab = root.pending-tab-after-settings;
+                            if root.pending-tab-after-settings == 2 {
+                                root.refresh-news(root.news-filter-idx);
+                            } else if root.pending-tab-after-settings == 1 {
+                                root.refresh-patcher-versions(root.setting-auth-backend-idx);
+                            }
+                        }
+                    }
+                    M3PrimaryButton {
+                        horizontal-stretch: 1;
+                        text: Tr.t("Сохранить");
+                        clicked => {
+                            root.save-settings(M3.scheme, M3.light-mode);
+                            root.show-unsaved-settings-modal = false;
+                            root.active-tab = root.pending-tab-after-settings;
+                            if root.pending-tab-after-settings == 2 {
+                                root.refresh-news(root.news-filter-idx);
+                            } else if root.pending-tab-after-settings == 1 {
+                                root.refresh-patcher-versions(root.setting-auth-backend-idx);
+                            }
                         }
                     }
                 }

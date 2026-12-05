@@ -583,6 +583,56 @@ where
 }
 
 /// Execute full instance preparation (metadata resolution, libraries, assets, modloader, LabyMod/OptiFine/Horizon) and launch
+/// Link `<instance_mc_dir>/options.txt` to a single shared Minecraft config file.
+/// Uses symlink on Unix and NTFS hard link (with symlink fallback) on Windows so no admin privileges are required.
+pub fn ensure_shared_mc_config_link(instance_mc_dir: &Path, shared_file: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(instance_mc_dir)?;
+    if let Some(parent) = shared_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let inst_options = instance_mc_dir.join("options.txt");
+
+    // Initialize shared file if it does not exist yet
+    if !shared_file.exists() {
+        if inst_options.exists() && !inst_options.is_symlink() {
+            let _ = std::fs::copy(&inst_options, shared_file);
+        }
+        if !shared_file.exists() {
+            std::fs::write(shared_file, "")?;
+        }
+    }
+
+    // If instance options.txt already resolves to the shared file, keep it as-is
+    if let (Ok(c_inst), Ok(c_shared)) = (
+        std::fs::canonicalize(&inst_options),
+        std::fs::canonicalize(shared_file),
+    ) {
+        if c_inst == c_shared {
+            return Ok(());
+        }
+    }
+
+    if inst_options.exists() || inst_options.symlink_metadata().is_ok() {
+        let _ = std::fs::remove_file(&inst_options);
+    }
+
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(shared_file, &inst_options).is_err() {
+            std::fs::hard_link(shared_file, &inst_options)?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        if std::fs::hard_link(shared_file, &inst_options).is_err() {
+            std::os::windows::fs::symlink_file(shared_file, &inst_options)?;
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn launch_instance<FLog, FProg>(
     meta: Arc<MetaClient>,
     config: LauncherConfig,
@@ -816,6 +866,21 @@ where
 
     let natives_dir = instance_root.join("natives");
     let mods_dir = instance_dir.join("mods");
+
+    if instance.use_shared_config {
+        let shared_path = config.resolve_shared_mc_config_path(&data_dir);
+        match ensure_shared_mc_config_link(&instance_dir, &shared_path) {
+            Ok(()) => log_cb(format!(
+                "[SharedConfig] Linked options.txt -> {}",
+                shared_path.display()
+            )),
+            Err(e) => log_cb(format!(
+                "[SharedConfig] Warning: could not link options.txt to {}: {}",
+                shared_path.display(),
+                e
+            )),
+        }
+    }
 
     tokio::fs::create_dir_all(&libraries_dir).await?;
     tokio::fs::create_dir_all(&assets_dir.join("indexes")).await?;

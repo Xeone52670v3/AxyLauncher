@@ -146,11 +146,35 @@ mod win_pipe {
     use std::ffi::c_void;
     use std::fs::File;
     use std::io::{self, Read, Write};
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::ptr;
     use std::time::{Duration, Instant};
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+    const ERROR_PIPE_BUSY: u32 = 231;
+    const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
 
     #[link(name = "kernel32")]
     extern "system" {
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *mut c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: *mut c_void,
+        ) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn SetNamedPipeHandleState(
+            h_named_pipe: *mut c_void,
+            lp_mode: *const u32,
+            lp_max_collection_count: *const u32,
+            lp_collect_data_timeout: *const u32,
+        ) -> i32;
         fn PeekNamedPipe(
             h_named_pipe: *mut c_void,
             lp_buffer: *mut c_void,
@@ -162,9 +186,41 @@ mod win_pipe {
         fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
     }
 
-    pub fn wait_named_pipe(pipe_path: &str, timeout_ms: u32) -> bool {
+    pub fn open_named_pipe(pipe_path: &str) -> io::Result<WinPipeStream> {
         let wide: Vec<u16> = pipe_path.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) != 0 }
+        unsafe {
+            let mut handle = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                ptr::null_mut(),
+            );
+            if handle == INVALID_HANDLE_VALUE {
+                let err = GetLastError();
+                if err == ERROR_PIPE_BUSY && WaitNamedPipeW(wide.as_ptr(), 800) != 0 {
+                    handle = CreateFileW(
+                        wide.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        ptr::null_mut(),
+                        OPEN_EXISTING,
+                        0,
+                        ptr::null_mut(),
+                    );
+                }
+            }
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            // Ensure byte-stream read mode so 8-byte header reads never fail with ERROR_MORE_DATA
+            let mode = PIPE_READMODE_BYTE;
+            let _ = SetNamedPipeHandleState(handle, &mode, ptr::null(), ptr::null());
+            let file = File::from_raw_handle(handle);
+            Ok(WinPipeStream::new(file))
+        }
     }
 
     pub struct WinPipeStream {
@@ -178,7 +234,7 @@ mod win_pipe {
             Self {
                 file,
                 nonblocking: false,
-                read_timeout: Some(Duration::from_millis(2000)),
+                read_timeout: Some(Duration::from_millis(2500)),
             }
         }
 
@@ -187,11 +243,11 @@ mod win_pipe {
             let ok = unsafe {
                 PeekNamedPipe(
                     self.file.as_raw_handle(),
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
                     0,
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
                     &mut avail,
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
                 )
             };
             if ok == 0 {
@@ -241,7 +297,8 @@ mod win_pipe {
             self.file.write(buf)
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.file.flush()
+            // Do NOT call FlushFileBuffers on a Windows named pipe (it blocks until the server reads)
+            Ok(())
         }
     }
 
@@ -320,11 +377,11 @@ pub fn candidate_unix_ipc_paths() -> Vec<PathBuf> {
 
 pub fn write_ipc_frame<W: Write>(stream: &mut W, opcode: u32, payload: &str) -> std::io::Result<()> {
     let bytes = payload.as_bytes();
-    let mut header = [0u8; 8];
-    header[0..4].copy_from_slice(&opcode.to_le_bytes());
-    header[4..8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    stream.write_all(&header)?;
-    stream.write_all(bytes)?;
+    let mut frame = Vec::with_capacity(8 + bytes.len());
+    frame.extend_from_slice(&opcode.to_le_bytes());
+    frame.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    frame.extend_from_slice(bytes);
+    stream.write_all(&frame)?;
     stream.flush()
 }
 
@@ -402,23 +459,7 @@ fn open_discord_ipc(custom_client_id: Option<&str>) -> Option<(Box<dyn IpcStream
         for cid in ids_to_try {
             for i in 0..10 {
                 let pipe_path = format!(r"\\.\pipe\discord-ipc-{}", i);
-                let opened = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&pipe_path)
-                    .or_else(|err| {
-                        // ERROR_PIPE_BUSY (231): wait briefly and retry once
-                        if err.raw_os_error() == Some(231) && win_pipe::wait_named_pipe(&pipe_path, 600) {
-                            std::fs::OpenOptions::new()
-                                .read(true)
-                                .write(true)
-                                .open(&pipe_path)
-                        } else {
-                            Err(err)
-                        }
-                    });
-                if let Ok(f) = opened {
-                    let mut stream = win_pipe::WinPipeStream::new(f);
+                if let Ok(mut stream) = win_pipe::open_named_pipe(&pipe_path) {
                     let hs = json!({ "v": 1, "client_id": cid }).to_string();
                     if write_ipc_frame(&mut stream, 0, &hs).is_ok() {
                         if let Ok((op, body)) = read_ipc_frame(&mut stream) {

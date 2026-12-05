@@ -1594,6 +1594,161 @@ fn detect_system_fonts() -> Vec<String> {
     res
 }
 
+fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
+    let m3 = ui.global::<M3>();
+    let ui_font_raw = ui.get_setting_ui_font();
+    let ui_font = if ui_font_raw.trim().is_empty() || ui_font_raw.trim() == "Системный" {
+        ""
+    } else {
+        ui_font_raw.trim()
+    };
+    let approx_ne = |a: f32, b: f32| (a - b).abs() > 0.015;
+
+    m3.get_scheme() != cfg.theme_scheme
+        || m3.get_light_mode() != cfg.light_theme
+        || ui.get_setting_language().as_str() != cfg.language.as_str()
+        || ui.get_setting_use_system_locale() != cfg.use_system_locale
+        || ui.get_setting_use_lang_formats() != cfg.use_language_for_formats
+        || ui.get_setting_date_format().as_str() != cfg.date_format.as_str()
+        || ui.get_setting_time_format_12h() != cfg.time_format_12h
+        || ui.get_setting_number_format().as_str() != cfg.number_format.as_str()
+        || ui.get_setting_data_root_dir().trim() != cfg.data_root_dir.trim()
+        || ui.get_setting_instances_dir().trim() != cfg.instances_dir.trim()
+        || ui.get_setting_mods_dir().trim() != cfg.mods_dir.trim()
+        || ui.get_setting_icons_dir().trim() != cfg.icons_dir.trim()
+        || ui.get_setting_java_dir().trim() != cfg.java_dir.trim()
+        || ui.get_setting_skins_dir().trim() != cfg.skins_dir.trim()
+        || ui.get_setting_assets_dir().trim() != cfg.assets_dir.trim()
+        || ui.get_setting_libraries_dir().trim() != cfg.libraries_dir.trim()
+        || ui.get_setting_exports_dir().trim() != cfg.exports_dir.trim()
+        || ui.get_setting_widget_style().as_str() != cfg.ui_widget_style.as_str()
+        || ui.get_setting_icon_theme().as_str() != cfg.icon_theme.as_str()
+        || ui_font != cfg.ui_font_family.trim()
+        || ui.get_setting_instance_card_size() != cfg.instance_card_size
+        || ui.get_setting_wrap_instance_names() != cfg.wrap_instance_names
+        || ui.get_setting_lock_toolbars() != cfg.lock_toolbars
+        || ui.get_setting_show_status_bar() != cfg.show_status_bar
+        || ui.get_setting_sort_mode().as_str() != cfg.instance_sort_mode.as_str()
+        || ui.get_setting_folder_rename_mode() != cfg.folder_rename_mode
+        || ui.get_setting_ui_animations() != cfg.enable_ui_animations
+        || ui.get_setting_wavy_progress() != cfg.wavy_progress_bar
+        || ui.get_setting_snow_effect() != cfg.enable_snow_effect
+        || ui.get_setting_enable_cat_pack() != cfg.enable_cat_pack
+        || ui.get_setting_cat_preset() != cfg.cat_pack_preset
+        || approx_ne(ui.get_setting_cat_opacity(), cfg.cat_pack_opacity)
+        || ui.get_setting_cat_custom_path().as_str() != cfg.cat_pack_custom_path.as_str()
+        || ui.get_setting_cat_scale_mode() != cfg.cat_pack_scale_mode
+        || ui.get_setting_enable_custom_bg() != cfg.enable_custom_bg
+        || ui.get_setting_custom_bg_mode() != cfg.custom_bg_mode
+        || ui.get_setting_bg_launcher_path().as_str() != cfg.custom_bg_launcher_path.as_str()
+        || approx_ne(ui.get_setting_bg_launcher_opacity(), cfg.custom_bg_launcher_opacity)
+        || ui.get_setting_bg_launcher_scale() != cfg.custom_bg_launcher_scale
+        || ui.get_setting_bg_instances_path().as_str() != cfg.custom_bg_instances_path.as_str()
+        || approx_ne(ui.get_setting_bg_instances_opacity(), cfg.custom_bg_instances_opacity)
+        || ui.get_setting_bg_instances_scale() != cfg.custom_bg_instances_scale
+        || ui.get_setting_show_tray_icon() != cfg.show_tray_icon
+        || ui.get_setting_close_action_mode().clamp(0, 2) != cfg.close_action_mode.clamp(0, 2)
+        || ui.get_setting_show_news_toolbar() != cfg.show_news_toolbar
+        || ui.get_setting_use_native_file_dialog() != cfg.use_native_file_dialog
+        || ui.get_setting_discord_rpc_launcher() != cfg.discord_rpc_launcher
+        || ui.get_setting_auto_check_updates() != cfg.auto_check_updates
+        || ui.get_setting_update_hours_str().trim().parse::<u32>().ok().map(|v| v.min(720)) != Some(cfg.update_check_interval_hours)
+        || ui.get_setting_update_channel().as_str() != cfg.update_channel.as_str()
+        || ui.get_setting_keep_mod_meta() != cfg.keep_mod_metadata
+        || ui.get_setting_install_deps() != cfg.install_mod_dependencies
+        || ui.get_setting_detect_incompat() != cfg.detect_mod_incompatibilities
+        || ui.get_setting_check_subfolders_blocked() != cfg.check_subfolders_blocked_mods
+        || ui.get_setting_move_blocked_mods() != cfg.move_blocked_mods
+        || ui.get_setting_suggest_update_modpack() != cfg.suggest_update_existing_modpack
+        || ui.get_setting_auto_update_mods() != cfg.auto_update_mods
+        || ui.get_setting_skip_mod_compat_check() != cfg.skip_mod_loader_compat_check
+        || ui.get_setting_show_mod_file_sizes() != cfg.show_mod_file_sizes
+        || ui.get_setting_log_limit_str().trim().parse::<usize>().ok().map(|v| v.clamp(100, 100_000)) != Some(cfg.log_history_limit)
+        || ui.get_setting_stop_log_overflow() != cfg.stop_logging_on_overflow
+        || ui.get_setting_console_font().as_str() != cfg.console_font_family.as_str()
+        || ui.get_setting_console_font_size_str().trim().parse::<u32>().ok().map(|v| v.clamp(8, 32)) != Some(cfg.console_font_size)
+        || ui.get_setting_console_colorize() != cfg.console_colorize_logs
+        || ui.get_setting_console_autoscroll() != cfg.console_auto_scroll
+        || ui.get_setting_concurrency_str().trim().parse::<usize>().ok().map(|v| v.clamp(1, 32)) != Some(cfg.download_concurrency)
+        || ui.get_setting_task_limit_str().trim().parse::<usize>().ok().map(|v| v.clamp(1, 32)) != Some(cfg.concurrent_task_limit)
+        || ui.get_setting_retry_limit_str().trim().parse::<usize>().ok().map(|v| v.clamp(0, 15)) != Some(cfg.download_retry_limit)
+        || ui.get_setting_timeout_str().trim().parse::<u64>().ok().map(|v| v.clamp(5, 300)) != Some(cfg.network_timeout_secs)
+        || ui.get_setting_use_offline_cache() != cfg.use_offline_meta_cache
+        || ui.get_setting_win_width_str().trim().parse::<u32>().ok().map(|v| v.max(640)) != Some(cfg.window_width)
+        || ui.get_setting_win_height_str().trim().parse::<u32>().ok().map(|v| v.max(480)) != Some(cfg.window_height)
+        || ui.get_setting_start_maximized() != cfg.start_maximized
+        || ui.get_setting_close_after_launch() != cfg.close_after_launch
+        || ui.get_setting_quit_after_game_closed() != cfg.quit_after_game_window_closed
+        || ui.get_setting_auto_copy_screenshots() != cfg.auto_copy_screenshots
+        || ui.get_setting_allow_multi_instance() != cfg.allow_multi_instance
+        || ui.get_setting_shared_mc_config_path().trim() != cfg.shared_mc_config_path.trim()
+        || ui.get_setting_show_console_on_launch() != cfg.show_console_on_launch
+        || ui.get_setting_show_console_on_error() != cfg.show_console_on_error
+        || ui.get_setting_hide_console_on_exit() != cfg.hide_console_on_exit
+        || ui.get_setting_enable_global_datapacks() != cfg.enable_global_datapacks
+        || ui.get_setting_global_datapacks_path().as_str() != cfg.global_datapacks_path.as_str()
+        || ui.get_setting_record_playtime() != cfg.record_playtime
+        || ui.get_setting_show_playtime_instances() != cfg.show_playtime_instances
+        || ui.get_setting_show_total_playtime() != cfg.show_total_playtime
+        || ui.get_setting_always_show_hours() != cfg.always_show_hours
+        || ui.get_setting_elyby_skin_mode() != cfg.elyby_skin_mode
+        || AuthAgentBackend::from_index(ui.get_setting_auth_backend_idx()) != cfg.auth_agent_backend
+        || ui.get_setting_auth_agent_version().as_str() != cfg.auth_agent_version.as_str()
+        || ui.get_setting_custom_patcher_path().as_str() != cfg.custom_patcher_path.as_str()
+        || ui.get_setting_patcher_prefetch() != cfg.patcher_prefetch_metadata
+        || ui.get_setting_discord_rpc_game() != cfg.discord_rpc_game
+        || ui.get_setting_legacy_online_fixes() != cfg.legacy_online_fixes
+        || ui.get_setting_force_x11() != cfg.force_x11_backend
+        || ui.get_setting_disable_hidpi() != cfg.disable_hidpi_scaling
+        || ui.get_setting_use_system_glfw() != cfg.use_system_glfw
+        || ui.get_setting_custom_glfw_path().as_str() != cfg.custom_glfw_path.as_str()
+        || ui.get_setting_use_system_openal() != cfg.use_system_openal
+        || ui.get_setting_custom_openal_path().as_str() != cfg.custom_openal_path.as_str()
+        || ui.get_setting_use_discrete_gpu() != cfg.use_discrete_gpu
+        || ui.get_setting_enable_gamemode() != cfg.enable_gamemode
+        || ui.get_setting_enable_mangohud() != cfg.enable_mangohud
+        || ui.get_setting_use_zink() != cfg.use_zink
+        || ui.get_setting_auto_detect_java() != cfg.auto_detect_java
+        || ui.get_setting_auto_download_java() != cfg.auto_download_java
+        || ui.get_setting_skip_java_compat() != cfg.skip_java_compat_checks
+        || ui.get_setting_skip_java_prompt() != cfg.skip_java_startup_prompt
+        || ui.get_setting_java_path().as_str() != cfg.java_path.as_str()
+        || ui.get_setting_min_mem_str().trim().parse::<u32>().ok().map(|v| v.max(8)) != Some(cfg.min_memory_mb)
+        || ui.get_setting_max_mem_str().trim().parse::<u32>().ok().map(|v| v.max(8)) != Some(cfg.max_memory_mb)
+        || ui.get_setting_permgen_str().trim().parse::<u32>().ok().map(|v| v.max(4)) != Some(cfg.permgen_mb)
+        || ui.get_setting_warn_low_mem() != cfg.warn_low_memory
+        || ui.get_setting_jvm_args().as_str() != cfg.jvm_args.as_str()
+        || ui.get_setting_pre_launch_cmd().as_str() != cfg.pre_launch_cmd.as_str()
+        || ui.get_setting_wrapper_cmd().as_str() != cfg.wrapper_cmd.as_str()
+        || ui.get_setting_post_exit_cmd().as_str() != cfg.post_exit_cmd.as_str()
+        || ui.get_setting_env_vars().as_str() != cfg.env_vars.as_str()
+        || ui.get_setting_proxy_mode() != cfg.proxy_mode
+        || ui.get_setting_proxy_host().as_str() != cfg.proxy_host.as_str()
+        || ui.get_setting_proxy_port_str().trim().parse::<u16>().ok() != Some(cfg.proxy_port)
+        || ui.get_setting_proxy_user().as_str() != cfg.proxy_user.as_str()
+        || ui.get_setting_proxy_pass().as_str() != cfg.proxy_pass.as_str()
+        || ui.get_setting_ext_editor().as_str() != cfg.ext_text_editor.as_str()
+        || ui.get_setting_ext_mcedit().as_str() != cfg.ext_mcedit.as_str()
+        || ui.get_setting_ext_jprofiler().as_str() != cfg.ext_jprofiler.as_str()
+        || ui.get_setting_ext_visualvm().as_str() != cfg.ext_visualvm.as_str()
+        || ui.get_setting_paste_type().as_str() != cfg.paste_service_type.as_str()
+        || ui.get_setting_paste_url().as_str() != cfg.paste_base_url.as_str()
+        || ui.get_setting_meta_url().as_str() != cfg.meta_url.as_str()
+        || ui.get_setting_assets_url().as_str() != cfg.assets_server_url.as_str()
+        || ui.get_setting_legacy_fml_url().as_str() != cfg.legacy_fml_libs_url.as_str()
+        || ui.get_setting_user_agent().as_str() != cfg.custom_user_agent.as_str()
+        || ui.get_setting_labymod_url().as_str() != cfg.labymod_repo_url.as_str()
+        || ui.get_setting_optifine_url().as_str() != cfg.optifine_repo_url.as_str()
+        || ui.get_setting_horizon_url().as_str() != cfg.horizon_repo_url.as_str()
+        || ui.get_setting_custom_news_url().trim() != cfg.custom_news_url.trim()
+        || ui.get_setting_msa_client_id().trim() != cfg.msa_client_id.trim()
+        || ui.get_setting_discord_client_id().trim() != cfg.discord_client_id.trim()
+        || ui.get_setting_modrinth_token().trim() != cfg.modrinth_api_token.trim()
+        || ui.get_setting_cf_api_key().as_str() != cfg.curseforge_api_key.as_str()
+        || ui.get_setting_cf_fallback_modrinth() != cfg.cf_fallback_to_modrinth
+        || ui.get_setting_technic_key().trim() != cfg.technic_api_key.trim()
+}
+
 fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_is_linux(cfg!(target_os = "linux"));
     if ui.get_system_font_options().row_count() <= 4 {
@@ -1887,6 +2042,8 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_close_after_launch(cfg.close_after_launch);
     ui.set_setting_quit_after_game_closed(cfg.quit_after_game_window_closed);
     ui.set_setting_auto_copy_screenshots(cfg.auto_copy_screenshots);
+    ui.set_setting_allow_multi_instance(cfg.allow_multi_instance);
+    ui.set_setting_shared_mc_config_path(cfg.shared_mc_config_path.clone().into());
     ui.set_setting_show_console_on_launch(cfg.show_console_on_launch);
     ui.set_setting_show_console_on_error(cfg.show_console_on_error);
     ui.set_setting_hide_console_on_exit(cfg.hide_console_on_exit);
@@ -2085,6 +2242,7 @@ fn load_instance_into_editor(ui: &MainWindow, cfg: &LauncherConfig, data_dir: &P
     );
 
     ui.set_edit_override_window(inst.override_window);
+    ui.set_edit_use_shared_config(inst.use_shared_config);
     ui.set_edit_custom_width_str(
         inst.custom_window_width
             .unwrap_or(cfg.window_width)
@@ -2378,6 +2536,7 @@ fn main() -> Result<()> {
                 cfg.theme_scheme = scheme;
                 cfg.light_theme = light_mode;
                 cfg.language = ui.get_setting_language().to_string();
+                cfg.data_root_dir = ui.get_setting_data_root_dir().trim().to_string();
                 if let Ok(min_m) = ui.get_setting_min_mem_str().trim().parse::<u32>() {
                     cfg.min_memory_mb = min_m.max(8);
                 }
@@ -3283,6 +3442,7 @@ fn main() -> Result<()> {
                 let target_id = cfg.selected_instance_id.clone();
                 let folder_rename_mode = cfg.folder_rename_mode;
                 let instances_dir = cfg.resolve_instances_dir(&data_dir);
+                let shared_mc_cfg_path = cfg.resolve_shared_mc_config_path(&data_dir);
                 let mut rename_prompt: Option<(String, String, String)> = None;
                 let mut renamed_log: Option<String> = None;
 
@@ -3369,6 +3529,11 @@ fn main() -> Result<()> {
                     inst.custom_jvm_args = Some(ui.get_edit_custom_jvm().to_string());
 
                     inst.override_window = ui.get_edit_override_window();
+                    inst.use_shared_config = ui.get_edit_use_shared_config();
+                    if inst.use_shared_config {
+                        let inst_mc_dir = instances_dir.join(&inst.id).join(".minecraft");
+                        let _ = launcher::ensure_shared_mc_config_link(&inst_mc_dir, &shared_mc_cfg_path);
+                    }
                     if let Ok(w) = ui.get_edit_custom_width_str().trim().parse::<u32>() {
                         inst.custom_window_width = Some(w.max(640));
                     }
@@ -4346,15 +4511,16 @@ fn main() -> Result<()> {
                     );
                     return;
                 }
-                let (chosen_icon_id, chosen_custom_icon) = ui_weak
+                let (chosen_icon_id, chosen_custom_icon, use_shared_cfg) = ui_weak
                     .upgrade()
                     .map(|u| {
                         (
                             normalize_icon_id(u.get_new_inst_icon_id()),
                             u.get_new_inst_custom_icon_path().to_string(),
+                            u.get_new_inst_use_shared_config(),
                         )
                     })
-                    .unwrap_or_else(|| (random_icon_id(), String::new()));
+                    .unwrap_or_else(|| (random_icon_id(), String::new(), false));
                 let (cfg_snapshot, inst_snapshot, clean_name_dl, mc_ver_dl, loader_label) = {
                     let mut cfg = config.lock().unwrap();
                     let clean_name = if name.trim().is_empty() {
@@ -4389,6 +4555,12 @@ fn main() -> Result<()> {
                     );
                     inst.icon_id = chosen_icon_id;
                     inst.custom_icon_path = chosen_custom_icon;
+                    inst.use_shared_config = use_shared_cfg;
+                    if inst.use_shared_config {
+                        let shared_path = cfg.resolve_shared_mc_config_path(&data_dir);
+                        let inst_mc_dir = instances_dir.join(&inst.id).join(".minecraft");
+                        let _ = launcher::ensure_shared_mc_config_link(&inst_mc_dir, &shared_path);
+                    }
                     write_instance_cfg(&instances_dir, &inst);
                     let inst_clone = inst.clone();
                     cfg.instances.push(inst);
@@ -4998,16 +5170,22 @@ fn main() -> Result<()> {
         ui.on_kill_running_instance(move || {
             let selected_id = config_kill.lock().unwrap().selected_instance_id.clone();
             let mut map = active_kill_tx.lock().unwrap();
-            let target_id = selected_id
-                .filter(|id| map.contains_key(id))
+            let target_key = selected_id
+                .as_deref()
+                .and_then(|sel| {
+                    let prefix = format!("{}#", sel);
+                    map.keys()
+                        .find(|k| k.as_str() == sel || k.starts_with(&prefix))
+                        .cloned()
+                })
                 .or_else(|| map.keys().next().cloned());
-            if let Some(id) = target_id {
-                if let Some(tx) = map.remove(&id) {
+            if let Some(key) = target_key {
+                if let Some(tx) = map.remove(&key) {
                     let _ = tx.send(());
                     let msg = format!(
                         "{} ({})",
                         i18n::translate_current("Отправлен сигнал завершения игры"),
-                        id
+                        key
                     );
                     append_log_to_ui(&ui_weak, &log_buf, format!("[Process] {}", msg));
                 }
@@ -5105,8 +5283,21 @@ fn main() -> Result<()> {
                 cfg_snapshot.record_playtime
             };
 
+            if !cfg_snapshot.allow_multi_instance && !active_kill_tx.lock().unwrap().is_empty() {
+                append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    "[Launch] Instance is already running. Enable multi-instance launch in Settings → Minecraft to run 2+ windows.".to_string(),
+                );
+                return;
+            }
+
+            static LAUNCH_RUN_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
+            let run_seq = LAUNCH_RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let run_key = format!("{}#{}", inst.id, run_seq);
             let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
-            active_kill_tx.lock().unwrap().insert(inst.id.clone(), kill_tx);
+            active_kill_tx.lock().unwrap().insert(run_key.clone(), kill_tx);
 
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_is_busy(true);
@@ -5268,7 +5459,7 @@ fn main() -> Result<()> {
 
                 let still_running = {
                     let mut map = active_kill_tx_run.lock().unwrap();
-                    map.remove(&inst_id);
+                    map.remove(&run_key);
                     !map.is_empty()
                 };
                 {
@@ -6386,6 +6577,8 @@ fn main() -> Result<()> {
                 cfg.close_after_launch = ui.get_setting_close_after_launch();
                 cfg.quit_after_game_window_closed = ui.get_setting_quit_after_game_closed();
                 cfg.auto_copy_screenshots = ui.get_setting_auto_copy_screenshots();
+                cfg.allow_multi_instance = ui.get_setting_allow_multi_instance();
+                cfg.shared_mc_config_path = ui.get_setting_shared_mc_config_path().trim().to_string();
                 cfg.show_console_on_launch = ui.get_setting_show_console_on_launch();
                 cfg.show_console_on_error = ui.get_setting_show_console_on_error();
                 cfg.hide_console_on_exit = ui.get_setting_hide_console_on_exit();
@@ -6497,6 +6690,40 @@ fn main() -> Result<()> {
                 &log_buf,
                 "[Settings] All settings saved and applied.".to_string(),
             );
+        });
+    }
+
+    // Unsaved settings check on leaving Settings tab
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        ui.on_request_tab_switch(move |target_tab| {
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_active_tab() == 3 && target_tab != 3 {
+                    let cfg = config.lock().unwrap();
+                    if has_unsaved_settings(&ui, &cfg) {
+                        ui.set_pending_tab_after_settings(target_tab);
+                        ui.set_show_unsaved_settings_modal(true);
+                        return;
+                    }
+                }
+                ui.set_active_tab(target_tab);
+                if target_tab == 2 {
+                    ui.invoke_refresh_news(ui.get_news_filter_idx());
+                } else if target_tab == 1 {
+                    ui.invoke_refresh_patcher_versions(ui.get_setting_auth_backend_idx());
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        ui.on_discard_unsaved_settings(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let cfg = config.lock().unwrap();
+                sync_ui_from_config(&ui, &cfg);
+            }
         });
     }
 
@@ -6672,6 +6899,7 @@ fn main() -> Result<()> {
                                     }
                                 }
                                 "import_archive" => ui.set_import_archive_path(chosen_c.into()),
+                                "shared_mc_config" => ui.set_setting_shared_mc_config_path(chosen_c.into()),
                                 "glfw" => ui.set_setting_custom_glfw_path(chosen_c.into()),
                                 "openal" => ui.set_setting_custom_openal_path(chosen_c.into()),
                                 "patcher" => ui.set_setting_custom_patcher_path(chosen_c.into()),
@@ -8815,7 +9043,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.3.1"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.3.2"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

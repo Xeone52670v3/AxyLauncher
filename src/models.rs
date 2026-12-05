@@ -507,6 +507,8 @@ pub struct Instance {
     pub last_played_ts: i64,
     #[serde(default)]
     pub total_playtime_minutes: u64,
+    #[serde(default)]
+    pub use_shared_config: bool,
 }
 
 impl Instance {
@@ -715,6 +717,7 @@ impl Instance {
             last_played: Some(status.to_string()),
             last_played_ts: 0,
             total_playtime_minutes: 0,
+            use_shared_config: false,
         }
     }
 }
@@ -894,6 +897,10 @@ pub struct LauncherConfig {
     pub quit_after_game_window_closed: bool,
     #[serde(default = "default_true")]
     pub auto_copy_screenshots: bool,
+    #[serde(default)]
+    pub allow_multi_instance: bool,
+    #[serde(default)]
+    pub shared_mc_config_path: String,
     #[serde(default)]
     pub show_console_on_launch: bool,
     #[serde(default = "default_true")]
@@ -1178,6 +1185,8 @@ impl Default for LauncherConfig {
             close_after_launch: false,
             quit_after_game_window_closed: false,
             auto_copy_screenshots: true,
+            allow_multi_instance: false,
+            shared_mc_config_path: String::new(),
             show_console_on_launch: false,
             show_console_on_error: true,
             hide_console_on_exit: false,
@@ -1322,6 +1331,20 @@ impl LauncherConfig {
     pub fn resolve_exports_dir(&self, base_data_dir: &Path) -> PathBuf {
         let root = self.effective_data_root(base_data_dir);
         Self::resolve_subpath(&root, &self.exports_dir, "exports")
+    }
+
+    pub fn resolve_shared_mc_config_path(&self, base_data_dir: &Path) -> PathBuf {
+        let trimmed = self.shared_mc_config_path.trim();
+        if trimmed.is_empty() {
+            self.effective_data_root(base_data_dir).join("shared_options.txt")
+        } else {
+            let p = PathBuf::from(trimmed);
+            if p.is_absolute() {
+                p
+            } else {
+                self.effective_data_root(base_data_dir).join(p)
+            }
+        }
     }
 
     pub fn resolve_horizon_dir(&self, base_data_dir: &Path) -> PathBuf {
