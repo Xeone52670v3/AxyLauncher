@@ -2470,7 +2470,7 @@ fn main() -> Result<()> {
                     ui.set_discord_rpc_error(!connected && ui.get_setting_discord_rpc_launcher());
                 }
             });
-            if !connected && !status_msg.is_empty() {
+            if !status_msg.is_empty() {
                 append_log_to_ui(&ui_weak_rpc, &log_buf_rpc, status_msg);
             }
         }))
@@ -9043,7 +9043,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.3.2"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.3.3"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]
