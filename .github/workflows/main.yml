@@ -153,34 +153,12 @@
               flatpak-builder --user --force-clean --repo=/tmp/flatpak-repo /tmp/flatpak-build packaging/io.github.xeone52670v3.AxyLauncher.yml
               flatpak build-update-repo /tmp/flatpak-repo
               flatpak build-bundle /tmp/flatpak-repo out/AxyLauncher-linux-x86_64.flatpak io.github.xeone52670v3.AxyLauncher
-              mkdir -p /tmp/flatpak-site
-              cp -r /tmp/flatpak-repo /tmp/flatpak-site/repo
-              cat > /tmp/flatpak-site/axylauncher.flatpakrepo << 'EOF'
-              [Flatpak Repo]
-              Title=AxyLauncher
-              Url=https://xeone52670v3.github.io/AxyLauncher/repo/
-              Homepage=https://github.com/Xeone52670v3/AxyLauncher
-              Comment=AxyLauncher Flatpak Repository (latest release only)
-              NoGPGVerify=true
-              EOF
-              cat > /tmp/flatpak-site/index.html << 'EOF'
-              <!doctype html>
-              <html><head><meta charset="utf-8"><title>AxyLauncher Flatpak Repository</title></head>
-              <body style="font-family:sans-serif;max-width:720px;margin:40px auto;padding:0 16px;">
-              <h1>AxyLauncher Flatpak Repository</h1>
-              <p>Add repository and install:</p>
-              <pre>flatpak remote-add --user --if-not-exists axylauncher https://xeone52670v3.github.io/AxyLauncher/axylauncher.flatpakrepo
-              flatpak install --user -y axylauncher io.github.xeone52670v3.AxyLauncher</pre>
-              <p>Update anytime:</p>
-              <pre>flatpak update --user io.github.xeone52670v3.AxyLauncher</pre>
-              <p><a href="https://github.com/Xeone52670v3/AxyLauncher/releases">All GitHub Releases</a></p>
-              </body></html>
-              EOF
 
-          - name: Upload Flatpak Pages artifact
-            uses: actions/upload-pages-artifact@v3
+          - name: Upload Flatpak x86_64 repo artifact
+            uses: actions/upload-artifact@v4
             with:
-              path: /tmp/flatpak-site
+              name: flatpak-repo-x86_64
+              path: /tmp/flatpak-repo
 
           - uses: actions/upload-artifact@v4
             with:
@@ -254,6 +232,12 @@
               flatpak-builder --user --force-clean --repo=/tmp/flatpak-repo /tmp/flatpak-build packaging/io.github.xeone52670v3.AxyLauncher.yml
               flatpak build-update-repo /tmp/flatpak-repo
               flatpak build-bundle /tmp/flatpak-repo out/AxyLauncher-linux-aarch64.flatpak io.github.xeone52670v3.AxyLauncher
+
+          - name: Upload Flatpak ARM64 repo artifact
+            uses: actions/upload-artifact@v4
+            with:
+              name: flatpak-repo-arm64
+              path: /tmp/flatpak-repo
 
           - uses: actions/upload-artifact@v4
             with:
@@ -363,9 +347,67 @@
               generate_release_notes: true
               files: release-files/*
 
+      build-flatpak-pages:
+        name: Merge Multi-Arch Flatpak Repo (x86_64 + aarch64)
+        needs: [build-linux, build-linux-arm64]
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
+        runs-on: ubuntu-latest
+        steps:
+          - name: Install Flatpak & OSTree
+            run: |
+              sudo apt-get update
+              sudo apt-get install -y flatpak ostree
+
+          - name: Download Flatpak x86_64 repo
+            uses: actions/download-artifact@v4
+            with:
+              name: flatpak-repo-x86_64
+              path: /tmp/flatpak-repo-x86_64
+
+          - name: Download Flatpak ARM64 repo
+            uses: actions/download-artifact@v4
+            with:
+              name: flatpak-repo-arm64
+              path: /tmp/flatpak-repo-arm64
+
+          - name: Merge x86_64 and aarch64 OSTree repos
+            run: |
+              rm -rf /tmp/flatpak-site
+              mkdir -p /tmp/flatpak-site/repo
+              ostree init --mode=archive-z2 --repo=/tmp/flatpak-site/repo
+              ostree pull-local /tmp/flatpak-repo-x86_64 --repo=/tmp/flatpak-site/repo
+              ostree pull-local /tmp/flatpak-repo-arm64 --repo=/tmp/flatpak-site/repo
+              flatpak build-update-repo /tmp/flatpak-site/repo
+              cat > /tmp/flatpak-site/axylauncher.flatpakrepo << 'EOF'
+              [Flatpak Repo]
+              Title=AxyLauncher
+              Url=https://xeone52670v3.github.io/AxyLauncher/repo/
+              Homepage=https://github.com/Xeone52670v3/AxyLauncher
+              Comment=AxyLauncher Flatpak Repository (x86_64 + aarch64, latest release)
+              NoGPGVerify=true
+              EOF
+              cat > /tmp/flatpak-site/index.html << 'EOF'
+              <!doctype html>
+              <html><head><meta charset="utf-8"><title>AxyLauncher Flatpak Repository</title></head>
+              <body style="font-family:sans-serif;max-width:720px;margin:40px auto;padding:0 16px;">
+              <h1>AxyLauncher Flatpak Repository (x86_64 &amp; aarch64)</h1>
+              <p>Add repository and install:</p>
+              <pre>flatpak remote-add --user --if-not-exists axylauncher https://xeone52670v3.github.io/AxyLauncher/axylauncher.flatpakrepo
+              flatpak install --user -y axylauncher io.github.xeone52670v3.AxyLauncher</pre>
+              <p>Update anytime:</p>
+              <pre>flatpak update --user io.github.xeone52670v3.AxyLauncher</pre>
+              <p><a href="https://github.com/Xeone52670v3/AxyLauncher/releases">All GitHub Releases</a></p>
+              </body></html>
+              EOF
+
+          - name: Upload Flatpak Pages artifact
+            uses: actions/upload-pages-artifact@v3
+            with:
+              path: /tmp/flatpak-site
+
       deploy-pages:
         name: Deploy Flatpak Repo (GitHub Pages)
-        needs: [build-linux]
+        needs: [build-flatpak-pages]
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
         runs-on: ubuntu-latest
         permissions:
