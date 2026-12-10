@@ -1274,6 +1274,82 @@ component M3SidebarAction inherits Rectangle {
     }
 }
 
+component M3ContextMenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> svg-path;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> has-submenu: false;
+    in property <bool> submenu-open: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: 10px * M3.radius-scale;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: !root.enabled
+        ? transparent
+        : (root.submenu-open
+            ? M3.primary-container.with-alpha(0.75)
+            : (touch.has-hover
+                ? (root.danger ? M3.error-container : M3.primary-container.with-alpha(0.65))
+                : transparent));
+    animate background { duration: 100ms; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 10px;
+            alignment: start;
+
+            UiIcon {
+                icon-size: 16px;
+                y: (parent.height - self.height) / 2;
+                svg-path: root.svg-path;
+                icon-color: root.danger
+                    ? M3.error
+                    : (root.accent || touch.has-hover || root.submenu-open
+                        ? (root.accent && !touch.has-hover ? M3.primary : M3.on-primary-container)
+                        : M3.on-surface-variant);
+            }
+            Text {
+                text: root.text;
+                color: root.danger
+                    ? M3.error
+                    : (touch.has-hover || root.submenu-open ? M3.on-primary-container : M3.on-surface);
+                font-size: 13px;
+                font-weight: root.accent || touch.has-hover || root.submenu-open ? 600 : 500;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        if root.has-submenu : UiIcon {
+            icon-size: 15px;
+            y: (parent.height - self.height) / 2;
+            svg-path: root.submenu-open
+                ? "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z"
+                : "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z";
+            icon-color: touch.has-hover || root.submenu-open ? M3.on-primary-container : M3.on-surface-variant;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+}
+
 component M3Chip inherits Rectangle {
     in property <string> text;
     in property <bool> selected: false;
@@ -2090,6 +2166,12 @@ export component MainWindow inherits Window {
     in-out property <string> app-version: "0.3.0";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
+    in-out property <bool> show-instance-context-menu: false;
+    in-out property <bool> show-ctx-export-submenu: false;
+    in-out property <length> instance-ctx-x: 0px;
+    in-out property <length> instance-ctx-y: 0px;
+    in-out property <string> instance-ctx-name: "";
+    in-out property <string> instance-ctx-meta: "";
     in-out property <bool> update-checking: false;
     in-out property <bool> update-installing: false;
     in-out property <bool> update-can-auto-install: false;
@@ -3003,12 +3085,28 @@ export component MainWindow inherits Window {
 
                                         inst-t := TouchArea {
                                             mouse-cursor: pointer;
+                                            pointer-event(ev) => {
+                                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                                                    inst-list-host.active-y = parent.y;
+                                                    inst-list-host.active-h = parent.height;
+                                                    root.select-instance(inst.id);
+                                                    root.show-folders-menu = false;
+                                                    root.show-ctx-export-submenu = false;
+                                                    root.instance-ctx-name = inst.name;
+                                                    root.instance-ctx-meta = inst.mc_version + " • " + inst.loader;
+                                                    root.instance-ctx-x = self.absolute-position.x + self.mouse-x;
+                                                    root.instance-ctx-y = self.absolute-position.y + self.mouse-y;
+                                                    root.show-instance-context-menu = true;
+                                                }
+                                            }
                                             clicked => {
+                                                root.show-instance-context-menu = false;
                                                 inst-list-host.active-y = parent.y;
                                                 inst-list-host.active-h = parent.height;
                                                 root.select-instance(inst.id);
                                             }
                                             double-clicked => {
+                                                root.show-instance-context-menu = false;
                                                 inst-list-host.active-y = parent.y;
                                                 inst-list-host.active-h = parent.height;
                                                 root.select-instance(inst.id);
@@ -7486,6 +7584,228 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.open-configured-folder(fitem.key);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // INSTANCE RIGHT-CLICK CONTEXT MENU OVERLAY (PRISM LAUNCHER STYLE)
+    // ========================================================================
+    if root.show-instance-context-menu : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            pointer-event(ev) => {
+                if ev.kind == PointerEventKind.down {
+                    root.show-instance-context-menu = false;
+                    root.show-ctx-export-submenu = false;
+                }
+            }
+        }
+
+        Rectangle {
+            width: 248px;
+            x: max(10px, min(root.instance-ctx-x, root.width - self.width - 10px));
+            y: max(10px, min(root.instance-ctx-y, root.height - self.height - 10px));
+            border-radius: 16px * M3.radius-scale;
+            background: M3.surface-high;
+            border-width: 1.5px;
+            border-color: M3.primary;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000066;
+            clip: true;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+
+                // Instance header
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 4px;
+                    padding-bottom: 6px;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.instance-ctx-name;
+                        color: M3.on-surface;
+                        font-size: 13px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.instance-ctx-meta;
+                        color: M3.on-surface-variant;
+                        font-size: 11px;
+                        font-weight: 500;
+                        overflow: elide;
+                    }
+                }
+
+                Rectangle { height: 1px; background: M3.outline-variant; }
+
+                // Launch / Stop actions
+                if !root.is-game-running || root.setting-allow-multi-instance : M3ContextMenuItem {
+                    text: (root.is-busy && !root.is-game-running) ? Tr.t("Подготовка...") : Tr.t("Запустить");
+                    svg-path: "M8 5v14l11-7z";
+                    accent: true;
+                    enabled: !root.is-busy || (root.is-game-running && root.setting-allow-multi-instance);
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.launch-selected-instance(false);
+                    }
+                }
+
+                if !root.is-game-running || root.setting-allow-multi-instance : M3ContextMenuItem {
+                    text: Tr.t("Запустить офлайн");
+                    svg-path: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z";
+                    enabled: !root.is-busy || (root.is-game-running && root.setting-allow-multi-instance);
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.launch-selected-instance(true);
+                    }
+                }
+
+                if root.is-game-running : M3ContextMenuItem {
+                    text: Tr.t("Остановить игру");
+                    svg-path: "M6 6h12v12H6z";
+                    danger: true;
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.kill-running-instance();
+                    }
+                }
+
+                Rectangle { height: 1px; background: M3.outline-variant; }
+
+                // Edit & quick-jump sections
+                M3ContextMenuItem {
+                    text: Tr.t("Редактировать");
+                    svg-path: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z";
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.open-edit-instance();
+                    }
+                }
+
+                M3ContextMenuItem {
+                    text: Tr.t("Моды");
+                    svg-path: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z";
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.open-edit-instance();
+                        root.edit-subtab = 2;
+                    }
+                }
+
+                M3ContextMenuItem {
+                    text: Tr.t("Настройки");
+                    svg-path: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.open-edit-instance();
+                        root.edit-subtab = 9;
+                    }
+                }
+
+                M3ContextMenuItem {
+                    text: Tr.t("Консоль / Логи");
+                    svg-path: "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM7.5 17l-1.41-1.41L9.67 12 6.09 8.41 7.5 7l5 5-5 5zm9.5 0h-5v-2h5v2z";
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.active-tab = 4;
+                    }
+                }
+
+                Rectangle { height: 1px; background: M3.outline-variant; }
+
+                // Management actions
+                M3ContextMenuItem {
+                    text: Tr.t("Папка сборки");
+                    svg-path: "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.open-instance-folder();
+                    }
+                }
+
+                M3ContextMenuItem {
+                    text: Tr.t("Копировать сборку");
+                    svg-path: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z";
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.duplicate-selected-instance();
+                    }
+                }
+
+                M3ContextMenuItem {
+                    text: Tr.t("Экспорт (.zip)");
+                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                    has-submenu: true;
+                    submenu-open: root.show-ctx-export-submenu;
+                    clicked => {
+                        root.show-ctx-export-submenu = !root.show-ctx-export-submenu;
+                    }
+                }
+
+                if root.show-ctx-export-submenu : Rectangle {
+                    border-radius: 10px * M3.radius-scale;
+                    background: M3.surface-low;
+                    border-width: 1px;
+                    border-color: M3.outline-variant;
+
+                    VerticalLayout {
+                        padding: 4px;
+                        spacing: 2px;
+
+                        M3ContextMenuItem {
+                            text: "Prism / Freesm (.zip)";
+                            svg-path: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z";
+                            clicked => {
+                                root.show-ctx-export-submenu = false;
+                                root.show-instance-context-menu = false;
+                                root.export-selected-instance("prism");
+                            }
+                        }
+                        M3ContextMenuItem {
+                            text: "CurseForge (.zip)";
+                            svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                            clicked => {
+                                root.show-ctx-export-submenu = false;
+                                root.show-instance-context-menu = false;
+                                root.export-selected-instance("curseforge");
+                            }
+                        }
+                        M3ContextMenuItem {
+                            text: "Modrinth (.mrpack)";
+                            svg-path: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5";
+                            clicked => {
+                                root.show-ctx-export-submenu = false;
+                                root.show-instance-context-menu = false;
+                                root.export-selected-instance("modrinth");
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: M3.outline-variant; }
+
+                // Delete action
+                M3ContextMenuItem {
+                    text: Tr.t("Удалить сборку");
+                    svg-path: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+                    danger: true;
+                    clicked => {
+                        root.show-instance-context-menu = false;
+                        root.delete-selected-instance();
                     }
                 }
             }

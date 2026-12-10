@@ -989,7 +989,11 @@ async fn finalize_modpack_instance_and_prepare(
         }
         Err(e) => {
             let err_msg = format!("Ошибка загрузки сборки: {}", e);
-            append_log_to_ui(&ui_weak, &log_buf, err_msg.clone());
+            append_log_to_ui(
+                &ui_weak,
+                &log_buf,
+                format!("[Modpack] Failed to download instance: {}", e),
+            );
             let w = ui_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
@@ -2456,7 +2460,7 @@ fn main() -> Result<()> {
         log_buf
             .lock()
             .unwrap()
-            .push(format!("[UI] Не удалось установить Wayland app_id: {}", e));
+            .push(format!("[UI] Failed to set Wayland app_id: {}", e));
     }
     ui.set_app_icon(render_logo_slint_image(128));
     let discord_ctrl = {
@@ -2954,7 +2958,11 @@ fn main() -> Result<()> {
                             }
                             let key = "Релизов на GitHub пока нет";
                             let detail = format!(" (v{})", updater::APP_VERSION);
-                            append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}{}", key, detail));
+                            append_log_to_ui(
+                                &ui_weak,
+                                &log_buf,
+                                format!("[Update] No GitHub releases yet{}", detail),
+                            );
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_weak.upgrade() {
                                     ui.set_update_checking(false);
@@ -2973,35 +2981,40 @@ fn main() -> Result<()> {
                             let can_auto = res.is_newer
                                 && res.install_kind.supports_auto_install()
                                 && res.asset_url.is_some();
-                            let (key, detail): (&'static str, String) = if res.is_newer {
+                            let (key, log_key, detail): (&'static str, &'static str, String) = if res.is_newer {
                                 if !res.install_kind.supports_auto_install() {
                                     (
                                         "Установлено через системный пакет — обновите вручную",
+                                        "Installed via system package — update manually",
                                         format!(" ({})", res.tag),
                                     )
                                 } else if res.asset_url.is_some() {
                                     (
                                         "Доступно обновление",
+                                        "Update available",
                                         format!(": {} (v{})", res.tag, updater::APP_VERSION),
                                     )
                                 } else {
                                     (
                                         "Подходящий файл не найден",
+                                        "No matching release asset found",
                                         format!(" ({})", res.tag),
                                     )
                                 }
                             } else if res.tag.is_empty() {
                                 (
                                     "Установлена последняя версия",
+                                    "Already up to date",
                                     format!(" (v{})", updater::APP_VERSION),
                                 )
                             } else {
                                 (
                                     "Установлена последняя версия",
+                                    "Already up to date",
                                     format!(" (v{}, GitHub: {})", updater::APP_VERSION, res.tag),
                                 )
                             };
-                            append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}{}", key, detail));
+                            append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}{}", log_key, detail));
                             let asset_name = res.asset_name.unwrap_or_default();
                             let asset_url = res.asset_url.unwrap_or_default();
                             let html_url = res.html_url;
@@ -3025,7 +3038,11 @@ fn main() -> Result<()> {
                             }
                             let key = "Не удалось проверить обновления";
                             let detail = format!(": {}", e);
-                            append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}{}", key, detail));
+                            append_log_to_ui(
+                                &ui_weak,
+                                &log_buf,
+                                format!("[Update] Failed to check for updates{}", detail),
+                            );
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_weak.upgrade() {
                                     ui.set_update_checking(false);
@@ -3081,7 +3098,7 @@ fn main() -> Result<()> {
             append_log_to_ui(
                 &ui_weak,
                 &log_buf,
-                format!("[Update] Downloading {} ({})", asset_name, kind.label()),
+                format!("[Update] Downloading {} ({})", asset_name, kind.log_label()),
             );
 
             rt.spawn(async move {
@@ -3112,12 +3129,18 @@ fn main() -> Result<()> {
 
                 match res {
                     Ok(should_exit) => {
-                        let key = if should_exit {
-                            "Обновление скачано. Запуск установщика и перезапуск..."
+                        let (key, log_msg) = if should_exit {
+                            (
+                                "Обновление скачано. Запуск установщика и перезапуск...",
+                                "Update downloaded. Launching installer and restarting...",
+                            )
                         } else {
-                            "Образ обновления открыт. Завершите установку вручную."
+                            (
+                                "Образ обновления открыт. Завершите установку вручную.",
+                                "Update image opened. Complete the installation manually.",
+                            )
                         };
-                        append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}", key));
+                        append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}", log_msg));
                         let ui_done = ui_weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_done.upgrade() {
@@ -3136,7 +3159,11 @@ fn main() -> Result<()> {
                     Err(e) => {
                         let key = "Ошибка установки обновления";
                         let detail = format!(": {}", e);
-                        append_log_to_ui(&ui_weak, &log_buf, format!("[Update] {}{}", key, detail));
+                        append_log_to_ui(
+                            &ui_weak,
+                            &log_buf,
+                            format!("[Update] Failed to install update{}", detail),
+                        );
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
                                 ui.set_update_installing(false);
@@ -4664,7 +4691,11 @@ fn main() -> Result<()> {
                         }
                         Err(e) => {
                             let err_msg = format!("Ошибка загрузки сборки: {}", e);
-                            append_log_to_ui(&ui_weak_dl, &log_buf_dl, err_msg.clone());
+                            append_log_to_ui(
+                                &ui_weak_dl,
+                                &log_buf_dl,
+                                format!("[Instance] Failed to download instance: {}", e),
+                            );
                             let w = ui_weak_dl.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w.upgrade() {
@@ -5182,12 +5213,11 @@ fn main() -> Result<()> {
             if let Some(key) = target_key {
                 if let Some(tx) = map.remove(&key) {
                     let _ = tx.send(());
-                    let msg = format!(
-                        "{} ({})",
-                        i18n::translate_current("Отправлен сигнал завершения игры"),
-                        key
+                    append_log_to_ui(
+                        &ui_weak,
+                        &log_buf,
+                        format!("[Process] Sent termination signal to game ({})", key),
                     );
-                    append_log_to_ui(&ui_weak, &log_buf, format!("[Process] {}", msg));
                 }
             }
         });
@@ -5373,7 +5403,7 @@ fn main() -> Result<()> {
                         append_log_to_ui(
                             &ui_weak_done,
                             &log_buf_done,
-                            "[Моды] Проверка обновлений модов перед запуском (Modrinth)...".to_string(),
+                            "[Mods] Checking for mod updates before launch (Modrinth)...".to_string(),
                         );
                         let w_u = ui_weak_done.clone();
                         let lb_u = log_buf_done.clone();
@@ -5510,14 +5540,18 @@ fn main() -> Result<()> {
                                 let title = i18n::translate_current("Диагностика краша");
                                 let reason = i18n::translate_current(key);
                                 let full_diag = format!("[{}] {}", title, reason);
+                                let log_diag = format!(
+                                    "[Crash Diagnostics] {}",
+                                    i18n::translate(key, "en")
+                                );
                                 append_instance_log_to_ui(
                                     &ui_weak_done,
                                     &instance_logs_done,
                                     &config_run,
                                     &inst_id,
-                                    full_diag.clone(),
+                                    log_diag.clone(),
                                 );
-                                append_log_to_ui(&ui_weak_done, &log_buf_done, full_diag.clone());
+                                append_log_to_ui(&ui_weak_done, &log_buf_done, log_diag);
                                 let w_diag = ui_weak_done.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(ui) = w_diag.upgrade() {
@@ -6215,7 +6249,7 @@ fn main() -> Result<()> {
             append_log_to_ui(
                 &ui_weak,
                 &log_buf,
-                format!("[Установка] «{}» ({}) -> {}...", title_str, prov, sub),
+                format!("[Install] '{}' ({}) -> {}...", title_str, prov, sub),
             );
 
             rt.spawn(async move {
@@ -6284,8 +6318,7 @@ fn main() -> Result<()> {
                                         if kind == AssetKind::Mod && detect_incompat {
                                             if !plan.incompatible_ids.is_empty() {
                                                 let warn = format!(
-                                                    "[Mods] {} {} ({})",
-                                                    i18n::translate_current("Предупреждение о несовместимости:"),
+                                                    "[Mods] Incompatibility warning: {} ({})",
                                                     title_str,
                                                     plan.incompatible_ids.join(", ")
                                                 );
@@ -6309,8 +6342,7 @@ fn main() -> Result<()> {
                                                                 .eq_ignore_ascii_case(&new_stem)
                                                         {
                                                             let warn = format!(
-                                                                "[Mods] {} {} <-> {}",
-                                                                i18n::translate_current("Внимание: обнаружен возможный конфликт или дубликат мода:"),
+                                                                "[Mods] Warning: possible mod conflict or duplicate detected: {} <-> {}",
                                                                 filename,
                                                                 existing
                                                             );
@@ -6356,8 +6388,7 @@ fn main() -> Result<()> {
                                                                 if let Ok(dbytes) = dresp.bytes().await {
                                                                     if tokio::fs::write(&dep_path, &dbytes).await.is_ok() {
                                                                         let msg = format!(
-                                                                            "[Mods] {} {}",
-                                                                            i18n::translate_current("Установлена зависимость:"),
+                                                                            "[Mods] Installed dependency: {}",
                                                                             dep_fname
                                                                         );
                                                                         append_log_to_ui(&ui_weak, &log_buf, msg);
@@ -6844,13 +6875,13 @@ fn main() -> Result<()> {
                     append_log_to_ui(
                         &ui_weak,
                         &log_buf,
-                        format!("[Папки] Выбран путь ({}): {} (нажмите «Сохранить»)", key, chosen),
+                        format!("[Folders] Selected path ({}): {} (click Save)", key, chosen),
                     );
                 } else {
                     append_log_to_ui(
                         &ui_weak,
                         &log_buf,
-                        "[Папки] Диалог выбора папки отменён (или введите путь вручную в поле).".to_string(),
+                        "[Folders] Folder selection dialog cancelled (or enter the path manually).".to_string(),
                     );
                 }
             });
@@ -7086,7 +7117,7 @@ fn main() -> Result<()> {
                         append_log_to_ui(
                             &ui_weak,
                             &log_buf,
-                            format!("[{}] Лог загружен (ссылка скопирована): {}", svc_type, url),
+                            format!("[{}] Log uploaded (link copied): {}", svc_type, url),
                         );
                     }
                     Err(e) => append_log_to_ui(&ui_weak, &log_buf, format!("[{}] {}", svc_type, e)),
@@ -9043,7 +9074,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.3.3"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.3.4"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

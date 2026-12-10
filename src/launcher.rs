@@ -1694,7 +1694,7 @@ where
     let total_files = pending_tasks.len();
     if total_files > 0 {
         log_cb(format!(
-            "Скачивание {} файлов (потоков: {})...",
+            "Downloading {} files (threads: {})...",
             total_files,
             config.download_concurrency.max(4)
         ));
@@ -1839,7 +1839,7 @@ where
                     ));
                 } else {
                     log_cb(format!(
-                        "[unmojang/Loki] Подготовка Loki ({}) для сервера авторизации: {}",
+                        "[unmojang/Loki] Preparing Loki ({}) for auth server: {}",
                         effective_version, api_url
                     ));
                     match ensure_loki_agent(meta.http(), &libraries_dir, effective_version).await {
@@ -1852,7 +1852,7 @@ where
                         }
                         Err(e) => {
                             log_cb(format!(
-                                "[unmojang/Loki] Ошибка ({}), откат на authlib-injector...",
+                                "[unmojang/Loki] Error ({}), falling back to authlib-injector...",
                                 e
                             ));
                             let injector_jar =
@@ -1875,7 +1875,7 @@ where
                     custom_jar
                 } else {
                     log_cb(format!(
-                        "[authlib-injector] Активация ({}) для сервера авторизации: {}",
+                        "[authlib-injector] Activating ({}) for auth server: {}",
                         effective_version, api_url
                     ));
                     ensure_authlib_injector(meta.http(), &libraries_dir, effective_version).await?
@@ -1964,7 +1964,7 @@ where
             Ok(managed_bin) => managed_bin.to_string_lossy().to_string(),
             Err(e) => {
                 log_cb(format!(
-                    "[Java] Не удалось скачать Java {} ({}), используется системная: {}",
+                    "[Java] Failed to download Java {} ({}), using system Java: {}",
                     required_java_major, e, config.java_path
                 ));
                 config.java_path.clone()
@@ -2244,7 +2244,7 @@ where
     if config.force_x11_backend && cfg!(target_os = "linux") {
         cmd.env("GLFW_PLATFORM", "x11");
         cmd.env("SDL_VIDEODRIVER", "x11");
-        log_cb("[Linux] Принудительно включён X11 backend (GLFW_PLATFORM=x11)".to_string());
+        log_cb("[Linux] Forced X11 backend (GLFW_PLATFORM=x11)".to_string());
     }
     if config.disable_hidpi_scaling {
         cmd.env("GDK_SCALE", "1");
@@ -2258,7 +2258,7 @@ where
     if use_zink {
         cmd.env("MESA_LOADER_DRIVER_OVERRIDE", "zink");
         cmd.env("__GLX_VENDOR_LIBRARY_NAME", "mesa");
-        log_cb("[Linux] Включён рендерер Zink (OpenGL over Vulkan)".to_string());
+        log_cb("[Linux] Enabled Zink renderer (OpenGL over Vulkan)".to_string());
     }
     let env_str = if instance.override_env {
         instance.custom_env_vars.clone().unwrap_or_default()

@@ -637,17 +637,17 @@ fn open_discord_ipc(
         }
         if access_denied {
             return Err(
-                "[Discord RPC] Нет доступа к пайпу Discord (ERROR_ACCESS_DENIED): запустите Discord и AxyLauncher с одинаковыми правами (оба без прав администратора или оба от администратора)."
+                "[Discord RPC] Access denied to Discord pipe (ERROR_ACCESS_DENIED): run Discord and AxyLauncher with the same privilege level (both standard user or both administrator)."
                     .to_string(),
             );
         }
         if let Some(detail) = last_detail {
-            return Err(format!("[Discord RPC] Ошибка подключения: {}", detail));
+            return Err(format!("[Discord RPC] Connection error: {}", detail));
         }
     }
 
     Err(
-        "[Discord RPC] Не найден запущенный клиент Discord / Vesktop (discord-ipc-0..9)."
+        "[Discord RPC] No running Discord / Vesktop client found (discord-ipc-0..9)."
             .to_string(),
     )
 }
@@ -752,7 +752,7 @@ fn rpc_worker_loop(
                     nonce += 1;
                     let _ = write_ipc_frame(&mut stream, 2, "{}");
                 }
-                report_status(false, "[Discord RPC] Отключён в настройках.".to_string(), &mut last_connected);
+                report_status(false, "[Discord RPC] Disabled in settings.".to_string(), &mut last_connected);
             }
             Ok(RpcMsg::Set(act)) => {
                 // Coalesce queued updates to the latest one
@@ -794,7 +794,7 @@ fn rpc_worker_loop(
                             nonce += 1;
                             let _ = write_ipc_frame(&mut stream, 2, "{}");
                         }
-                        report_status(false, "[Discord RPC] Отключён.".to_string(), &mut last_connected);
+                        report_status(false, "[Discord RPC] Disabled.".to_string(), &mut last_connected);
                     }
                 }
             }
@@ -872,7 +872,7 @@ fn send_or_reconnect(
     let Some((ref mut stream, ref active_cid)) = conn else {
         return (
             false,
-            "[Discord RPC] Не найден запущенный клиент Discord / Vesktop (discord-ipc-0..9)."
+            "[Discord RPC] No running Discord / Vesktop client found (discord-ipc-0..9)."
                 .to_string(),
         );
     };
@@ -885,14 +885,14 @@ fn send_or_reconnect(
         *conn = None;
         return (
             false,
-            format!("[Discord RPC] Потеряно соединение с IPC-сокетом: {}", e),
+            format!("[Discord RPC] Lost connection to IPC socket: {}", e),
         );
     }
 
     match read_activity_response(stream) {
         Ok((2, body)) => {
             *conn = None;
-            (false, format!("[Discord RPC] Discord закрыл соединение: {}", body))
+            (false, format!("[Discord RPC] Discord closed connection: {}", body))
         }
         Ok((_op, resp)) if is_ipc_error_frame(&resp) => {
             if use_assets {
@@ -904,22 +904,22 @@ fn send_or_reconnect(
                         if op2 != 2 && !is_ipc_error_frame(&resp2) {
                             return (
                                 true,
-                                format!("[Discord RPC] Подключено (App ID: {}).", active_cid),
+                                format!("[Discord RPC] Connected (App ID: {}).", active_cid),
                             );
                         }
                     }
                 }
             }
             *conn = None;
-            (false, format!("[Discord RPC] Discord отклонил статус: {}", resp))
+            (false, format!("[Discord RPC] Discord rejected activity: {}", resp))
         }
         Ok(_) => (
             true,
-            format!("[Discord RPC] Подключено (App ID: {}).", active_cid),
+            format!("[Discord RPC] Connected (App ID: {}).", active_cid),
         ),
         Err(e) => {
             *conn = None;
-            (false, format!("[Discord RPC] Нет ответа от Discord IPC: {}", e))
+            (false, format!("[Discord RPC] No response from Discord IPC: {}", e))
         }
     }
 }

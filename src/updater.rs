@@ -4,7 +4,7 @@ use reqwest::Client;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
-pub const APP_VERSION: &str = "0.3.3";
+pub const APP_VERSION: &str = "0.3.4";
 pub const GITHUB_REPO: &str = "Xeone52670v3/AxyLauncher";
 
 #[allow(dead_code)]
@@ -37,6 +37,18 @@ impl InstallKind {
             InstallKind::LinuxFlatpak => "Flatpak (Linux)",
             InstallKind::LinuxSystemPackage => "Системный пакет Linux",
             InstallKind::MacOsAppBundle { .. } => "Приложение macOS (.dmg)",
+            InstallKind::MacOsManual => "macOS (.dmg)",
+        }
+    }
+
+    pub fn log_label(&self) -> &'static str {
+        match self {
+            InstallKind::WindowsMsi { .. } => "MSI Installer (Windows)",
+            InstallKind::WindowsPortableExe { .. } => "Portable .exe (Windows)",
+            InstallKind::LinuxAppImage { .. } => "AppImage (Linux)",
+            InstallKind::LinuxFlatpak => "Flatpak (Linux)",
+            InstallKind::LinuxSystemPackage => "Linux system package",
+            InstallKind::MacOsAppBundle { .. } => "macOS App (.dmg)",
             InstallKind::MacOsManual => "macOS (.dmg)",
         }
     }
