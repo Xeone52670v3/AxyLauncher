@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Public hosted "Minecraft" Discord Rich Presence Application ID (CraftPresence default).
 /// Works out of the box without requiring users to register a developer app; users can also override it.
-pub const DEFAULT_DISCORD_APP_ID: &str = "450485984333660181";
+pub const DEFAULT_DISCORD_APP_ID: &str = "1580689719099002923";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscordActivity {
@@ -53,6 +53,8 @@ impl DiscordRpcController {
     pub fn set_launcher_presence(
         &self,
         enabled: bool,
+        detailed: bool,
+        active_tab: i32,
         selected_inst: Option<(&str, &str, &str)>,
         custom_client_id: &str,
         start_ts: u64,
@@ -61,21 +63,60 @@ impl DiscordRpcController {
             let _ = self.inner.tx.send(RpcMsg::Clear);
             return;
         }
-        let (details, state) = match selected_inst {
-            Some((name, mc, loader)) => (
-                crate::i18n::translate_current("В меню AxyLauncher").to_string(),
-                format!(
-                    "{} {} ({} • {})",
-                    crate::i18n::translate_current("Выбрано:"),
-                    name,
-                    mc,
-                    loader
+        let (details, state) = if !detailed {
+            (
+                "AxyLauncher".to_string(),
+                crate::i18n::translate_current("В лаунчере").to_string(),
+            )
+        } else {
+            match active_tab {
+                5 => match selected_inst {
+                    Some((name, mc, loader)) => (
+                        format!(
+                            "{} {}",
+                            crate::i18n::translate_current("Настраивает сборку:"),
+                            name
+                        ),
+                        format!("Minecraft {} • {}", mc, loader),
+                    ),
+                    None => (
+                        crate::i18n::translate_current("Настраивает сборку").to_string(),
+                        "AxyLauncher".to_string(),
+                    ),
+                },
+                3 => (
+                    crate::i18n::translate_current("Настраивает AxyLauncher").to_string(),
+                    crate::i18n::translate_current("В настройках лаунчера").to_string(),
                 ),
-            ),
-            None => (
-                crate::i18n::translate_current("В меню AxyLauncher").to_string(),
-                crate::i18n::translate_current("Выбор сборки Minecraft").to_string(),
-            ),
+                1 => (
+                    crate::i18n::translate_current("Управляет аккаунтами").to_string(),
+                    "AxyLauncher".to_string(),
+                ),
+                2 => (
+                    crate::i18n::translate_current("Читает новости Minecraft").to_string(),
+                    "AxyLauncher".to_string(),
+                ),
+                4 => (
+                    crate::i18n::translate_current("Просматривает консоль и логи").to_string(),
+                    "AxyLauncher".to_string(),
+                ),
+                _ => match selected_inst {
+                    Some((name, mc, loader)) => (
+                        crate::i18n::translate_current("В меню AxyLauncher").to_string(),
+                        format!(
+                            "{} {} ({} • {})",
+                            crate::i18n::translate_current("Выбрано:"),
+                            name,
+                            mc,
+                            loader
+                        ),
+                    ),
+                    None => (
+                        crate::i18n::translate_current("В меню AxyLauncher").to_string(),
+                        crate::i18n::translate_current("Выбор сборки Minecraft").to_string(),
+                    ),
+                },
+            }
         };
         let cid = custom_client_id.trim();
         let _ = self.inner.tx.send(RpcMsg::Set(DiscordActivity {
@@ -93,6 +134,7 @@ impl DiscordRpcController {
     pub fn set_game_presence(
         &self,
         enabled: bool,
+        detailed: bool,
         inst_name: &str,
         mc_version: &str,
         loader: &str,
@@ -106,14 +148,25 @@ impl DiscordRpcController {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let (details, state) = if detailed {
+            (
+                format!(
+                    "{} {}",
+                    crate::i18n::translate_current("Играет:"),
+                    inst_name
+                ),
+                format!("Minecraft {} • {}", mc_version, loader),
+            )
+        } else {
+            (
+                crate::i18n::translate_current("Играет в Minecraft").to_string(),
+                "AxyLauncher".to_string(),
+            )
+        };
         let cid = custom_client_id.trim();
         let _ = self.inner.tx.send(RpcMsg::Set(DiscordActivity {
-            details: format!(
-                "{} {}",
-                crate::i18n::translate_current("Играет:"),
-                inst_name
-            ),
-            state: format!("Minecraft {} • {}", mc_version, loader),
+            details,
+            state,
             start_timestamp: now_ts,
             custom_client_id: if cid.is_empty() {
                 None
@@ -564,14 +617,9 @@ pub fn connect_unix_path_and_handshake(
 }
 
 fn open_discord_ipc(
-    custom_client_id: Option<&str>,
+    _custom_client_id: Option<&str>,
 ) -> Result<(Box<dyn IpcStream>, String), String> {
-    let ids_to_try: Vec<&str> = match custom_client_id {
-        Some(cid) if !cid.is_empty() && cid != DEFAULT_DISCORD_APP_ID => {
-            vec![cid, DEFAULT_DISCORD_APP_ID]
-        }
-        _ => vec![DEFAULT_DISCORD_APP_ID],
-    };
+    let ids_to_try: Vec<&str> = vec![DEFAULT_DISCORD_APP_ID];
 
     #[cfg(unix)]
     {

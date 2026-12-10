@@ -1,3 +1,5 @@
+import { WindowTitlebar, WindowResizeHandles } from "titlebar.slint";
+
 // ============================================================================
 // MATERIAL DESIGN 3 DYNAMIC PALETTE (DARK + LIGHT + CATPPUCCIN + ROSÉ PINE)
 // ============================================================================
@@ -12,6 +14,7 @@ export global M3 {
     in-out property <string> ui-font: "";
     in-out property <bool> animations-enabled: true;
     in-out property <bool> wavy-progress: true;
+    in-out property <bool> hide-panel-bg: false;
 
     // Dynamic custom color tokens computed from user's chosen hex color (scheme == 7)
     in-out property <color> custom-dark-bg: #100E18;
@@ -56,7 +59,7 @@ export global M3 {
         scheme == 6 ? #191724 : #0C0F16
     );
 
-    out property <color> surface-low: light-mode ? (
+    out property <color> surface-low-solid: light-mode ? (
         scheme == 7 ? custom-light-surface-low :
         scheme == 1 ? #E8F1EB :
         scheme == 2 ? #F5E9EC :
@@ -73,6 +76,8 @@ export global M3 {
         scheme == 5 ? #181825 :
         scheme == 6 ? #1F1D2E : #121621
     );
+
+    out property <color> surface-low: hide-panel-bg ? surface-low-solid.with-alpha(0.45) : surface-low-solid;
 
     out property <color> surface: light-mode ? (
         scheme == 7 ? custom-light-surface :
@@ -263,6 +268,9 @@ export global M3 {
     out property <color> success: light-mode ? #1E7E45 : #7DD89A;
     out property <color> error: light-mode ? #B3261E : #FFB4AB;
     out property <color> error-container: light-mode ? #F9DEDC : #4A1C1C;
+    out property <color> panel-bg: hide-panel-bg ? transparent : surface;
+    out property <color> panel-border: hide-panel-bg ? outline-variant.with-alpha(0.32) : outline-variant;
+    out property <color> inner-bg: hide-panel-bg ? bg.with-alpha(0.55) : bg;
 }
 
 export global Tr {
@@ -919,6 +927,7 @@ component RainbowColorSwatch inherits Rectangle {
 component M3Switch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> label: "";
+    in property <bool> manual: false;
     callback toggled(bool);
 
     height: 36px;
@@ -963,8 +972,12 @@ component M3Switch inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
+            if root.manual {
+                root.toggled(!root.checked);
+            } else {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
         }
     }
 }
@@ -1861,12 +1874,36 @@ component AssetDownloaderPane inherits VerticalLayout {
 export component MainWindow inherits Window {
     title: "AxyLauncher";
     icon: root.app-icon;
+    no-frame: true;
     default-font-family: M3.ui-font;
     preferred-width: 1260px;
     preferred-height: 800px;
     min-width: 780px;
     min-height: 540px;
     background: M3.bg;
+
+    in-out property <bool> theme-reveal-active: false;
+    in-out property <image> theme-reveal-image;
+    in-out property <bool> settings-has-unsaved: false;
+    in-out property <bool> is-macos: false;
+    in-out property <bool> window-maximized: false;
+
+    callback toggle-theme-reveal(float, float, bool, bool);
+    callback check-settings-dirty();
+    callback titlebar-drag();
+    callback titlebar-minimize();
+    callback titlebar-toggle-maximize();
+    callback titlebar-close();
+    callback titlebar-show-menu(float, float);
+    callback titlebar-resize(int);
+
+    settings-dirty-timer := Timer {
+        interval: 200ms;
+        running: root.active-tab == 3;
+        triggered => {
+            root.check-settings-dirty();
+        }
+    }
 
     in-out property <image> app-icon;
     in-out property <bool> is-linux: true;
@@ -2245,6 +2282,7 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-show-news-toolbar: true;
     in-out property <bool> setting-use-native-file-dialog: true;
     in-out property <bool> setting-discord-rpc-launcher: true;
+    in-out property <bool> setting-discord-rpc-detailed: true;
     in-out property <string> setting-discord-client-id: "";
     in-out property <bool> setting-auto-check-updates: true;
     in-out property <string> setting-update-hours-str: "24";
@@ -2564,8 +2602,29 @@ export component MainWindow inherits Window {
         y: 0px;
         width: 100%;
         height: 100%;
-        padding: 10px;
-        spacing: 10px;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-bottom: 10px;
+        padding-top: 2px;
+        spacing: 6px;
+
+        WindowTitlebar {
+            app-icon: root.app-icon;
+            title: "AxyLauncher";
+            is-macos: root.is-macos;
+            is-maximized: root.window-maximized;
+            surface-bg: transparent;
+            title-color: M3.on-surface;
+            icon-color: M3.on-surface-variant;
+            hover-bg: M3.surface-high;
+            danger-bg: M3.error;
+            danger-fg: #FFFFFF;
+            drag-window => { root.titlebar-drag(); }
+            minimize-window => { root.titlebar-minimize(); }
+            toggle-maximize => { root.titlebar-toggle-maximize(); }
+            close-window => { root.titlebar-close(); }
+            show-window-menu(x, y) => { root.titlebar-show-menu(x, y); }
+        }
 
         // ====================================================================
         // TOP TOOLBAR (NO CATALOG TAB — MODPACKS IN ADD INSTANCE, REPOS IN SETTINGS!)
@@ -2574,10 +2633,11 @@ export component MainWindow inherits Window {
             height: 58px;
             min-width: 0px;
             clip: true;
-            background: M3.surface;
+            background: M3.panel-bg;
             border-radius: 22px;
             border-width: 1px;
-            border-color: M3.outline-variant;
+            border-color: M3.panel-border;
+            
 
             // Jumping Active Tab Capsule across Top Toolbar
             Rectangle {
@@ -2660,7 +2720,7 @@ export component MainWindow inherits Window {
                         svg-path: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
                         managed-pill: true;
                         active: !root.show-folders-menu && root.active-tab == 3;
-                        clicked => { root.show-folders-menu = false; root.active-tab = 3; }
+                        clicked => { root.show-folders-menu = false; root.request-tab-switch(3); }
                     }
 
                     tb-console := M3ToolbarButton {
@@ -2700,8 +2760,12 @@ export component MainWindow inherits Window {
                         theme-t := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                M3.light-mode = !M3.light-mode;
-                                root.save-settings(M3.scheme, M3.light-mode);
+                                root.toggle-theme-reveal(
+                                    (self.absolute-position.x + self.width / 2) / 1px,
+                                    (self.absolute-position.y + self.height / 2) / 1px,
+                                    !M3.light-mode,
+                                    true,
+                                );
                             }
                         }
                     }
@@ -2779,14 +2843,15 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     horizontal-stretch: 1;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
                     clip: true;
+                    
 
-                    // Custom Instances Background Overlay (when enabled for Instances / Both / Separate)
-                    if root.setting-enable-custom-bg && (root.setting-custom-bg-mode == 1 || root.setting-custom-bg-mode == 2 || root.setting-custom-bg-mode == 3) && (root.setting-custom-bg-mode == 3 ? root.has-instances-bg-image : root.has-launcher-bg-image) : Image {
+                    // Custom Instances Background Overlay (when enabled for Instances / Both when panels opaque / Separate)
+                    if root.setting-enable-custom-bg && (root.setting-custom-bg-mode == 1 || (root.setting-custom-bg-mode == 2 && !M3.hide-panel-bg) || root.setting-custom-bg-mode == 3) && (root.setting-custom-bg-mode == 3 ? root.has-instances-bg-image : root.has-launcher-bg-image) : Image {
                         width: 100%;
                         height: 100%;
                         source: root.setting-custom-bg-mode == 3 ? root.custom-bg-instances-image : root.custom-bg-launcher-image;
@@ -3123,10 +3188,11 @@ export component MainWindow inherits Window {
                 // RIGHT ACTION SIDEBAR (ONLY SHOWN WHEN AN INSTANCE IS SELECTED!)
                 if root.selected-instance-index >= 0 && root.instances.length > 0 : Rectangle {
                     width: 272px;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
 
                     M3ScrollView {
                         width: 100%;
@@ -3336,10 +3402,11 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     width: 242px;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
 
                     VerticalLayout {
                         padding: 12px;
@@ -3415,10 +3482,11 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     horizontal-stretch: 1;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
 
                     // EDIT 0: CONSOLE / LOGS
                     if root.edit-subtab == 0 : VerticalLayout {
@@ -4806,10 +4874,11 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     horizontal-stretch: 1;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
 
                     VerticalLayout {
                         padding: 22px;
@@ -4855,10 +4924,11 @@ export component MainWindow inherits Window {
 
                 Rectangle {
                     width: min(parent.width * 0.44, 448px);
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
 
                     M3ScrollView {
                         width: 100%;
@@ -5082,10 +5152,11 @@ export component MainWindow inherits Window {
                 animate opacity { duration: M3.animations-enabled ? 160ms : 0ms; }
                 width: 100%;
                 height: 100%;
-                background: M3.surface;
+                background: M3.panel-bg;
                 border-radius: 26px;
                 border-width: 1px;
-                border-color: M3.outline-variant;
+                border-color: M3.panel-border;
+                
 
                 VerticalLayout {
                     padding: 18px;
@@ -5138,10 +5209,10 @@ export component MainWindow inherits Window {
 
                     news-host := Rectangle {
                         vertical-stretch: 1;
-                        background: M3.bg;
+                        background: M3.inner-bg;
                         border-radius: 20px;
                         border-width: 1px;
-                        border-color: M3.outline-variant;
+                        border-color: M3.panel-border;
                         clip: true;
 
                         if root.news-loading : Text {
@@ -5259,10 +5330,11 @@ export component MainWindow inherits Window {
                 // Exact FreesmLauncher Left Sidebar: Лаунчер, Minecraft, Java, Язык, Прокси, Внешние инструменты, API
                 Rectangle {
                     width: 248px;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
 
                     VerticalLayout {
                         padding: 14px;
@@ -5322,7 +5394,7 @@ export component MainWindow inherits Window {
 
                         VerticalLayout {
                             spacing: 8px;
-                            M3PrimaryButton { text: Tr.t("Сохранить"); svg-path: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"; clicked => { root.save-settings(M3.scheme, M3.light-mode); } }
+                            if root.settings-has-unsaved : M3PrimaryButton { text: Tr.t("Сохранить"); svg-path: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"; clicked => { root.save-settings(M3.scheme, M3.light-mode); } }
                             M3Chip { text: Tr.t("Мастер настройки"); clicked => { root.wizard-step = 0; root.show-setup-wizard = true; } }
                         }
                     }
@@ -5331,10 +5403,11 @@ export component MainWindow inherits Window {
                 settings-content-host := Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    background: M3.surface;
+                    background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
-                    border-color: M3.outline-variant;
+                    border-color: M3.panel-border;
+                    
                     clip: true;
 
                     // ========================================================
@@ -5549,6 +5622,7 @@ export component MainWindow inherits Window {
                                         M3Switch { label: Tr.t("Показывать ленту новостей в панели инструментов"); checked <=> root.setting-show-news-toolbar; }
                                         M3Switch { label: Tr.t("Использовать системный диалог выбора файлов"); checked <=> root.setting-use-native-file-dialog; }
                                         M3Switch { label: Tr.t("Показывать статус в Discord Rich Presence"); checked <=> root.setting-discord-rpc-launcher; }
+                                        if root.setting-discord-rpc-launcher : M3Switch { label: Tr.t("Подробный статус в Discord (текущее действие)"); checked <=> root.setting-discord-rpc-detailed; }
                                     }
                                 }
                             }
@@ -5584,7 +5658,19 @@ export component MainWindow inherits Window {
                                                 vertical-alignment: center;
                                                 overflow: elide;
                                             }
-                                            M3Switch { label: Tr.t("Светлая тема"); checked <=> M3.light-mode; }
+                                            M3Switch {
+                                                label: Tr.t("Светлая тема");
+                                                checked: M3.light-mode;
+                                                manual: true;
+                                                toggled(v) => {
+                                                    root.toggle-theme-reveal(
+                                                        (self.absolute-position.x + self.width / 2) / 1px,
+                                                        (self.absolute-position.y + self.height / 2) / 1px,
+                                                        v,
+                                                        false,
+                                                    );
+                                                }
+                                            }
                                         }
                                         // Horizontal Scrollable Palette Row
                                         pal-flick := Flickable {
@@ -5853,6 +5939,8 @@ export component MainWindow inherits Window {
                                         }
 
                                         Rectangle { height: 1px; background: M3.outline-variant; }
+
+                                        M3Switch { label: Tr.t("Скрыть фон панелей"); checked <=> M3.hide-panel-bg; }
 
                                         M3Switch { label: Tr.t("Свой фон"); checked <=> root.setting-enable-custom-bg; }
                                         if root.setting-enable-custom-bg : VerticalLayout {
@@ -7080,7 +7168,6 @@ export component MainWindow inherits Window {
                                         }
                                         M3Switch { label: Tr.t("Использовать Modrinth как фоллбэк для заблокированных модов CurseForge"); checked <=> root.setting-cf-fallback-modrinth; }
                                         M3TextField { label: Tr.t("Microsoft Authentication Client ID (необязательно)"); text <=> root.setting-msa-client-id; placeholder: Tr.t("Встроенный Client ID"); }
-                                        M3TextField { label: Tr.t("Discord Application ID для Rich Presence (необязательно)"); text <=> root.setting-discord-client-id; placeholder: Tr.t("Встроенный ID (Minecraft — 450485984333660181)"); }
                                         M3TextField { label: Tr.t("Modrinth API Token (необязательно)"); text <=> root.setting-modrinth-token; is-password: true; }
                                         M3TextField { label: Tr.t("Technic API Key (необязательно)"); text <=> root.setting-technic-key; }
                                     }
@@ -7310,10 +7397,11 @@ export component MainWindow inherits Window {
                 animate opacity { duration: M3.animations-enabled ? 160ms : 0ms; }
                 width: 100%;
                 height: 100%;
-                background: M3.surface;
+                background: M3.panel-bg;
                 border-radius: 26px;
                 border-width: 1px;
-                border-color: M3.outline-variant;
+                border-color: M3.panel-border;
+                
 
                 VerticalLayout {
                     padding: 18px;
@@ -7366,10 +7454,10 @@ export component MainWindow inherits Window {
                     }
                     Rectangle {
                         vertical-stretch: 1;
-                        background: M3.bg;
+                        background: M3.inner-bg;
                         border-radius: 18px;
                         border-width: 1px;
-                        border-color: M3.outline-variant;
+                        border-color: M3.panel-border;
                         M3ScrollView {
                             width: 100%;
                             height: 100%;
@@ -7397,11 +7485,12 @@ export component MainWindow inherits Window {
         // ====================================================================
         if root.setting-show-status-bar : Rectangle {
             height: 36px;
-            background: M3.surface;
+            background: M3.panel-bg;
             border-radius: 18px;
             border-width: 1px;
-            border-color: M3.outline-variant;
+            border-color: M3.panel-border;
             clip: true;
+            
 
             HorizontalLayout {
                 x: 0;
@@ -7525,7 +7614,7 @@ export component MainWindow inherits Window {
 
         Rectangle {
             x: 10px + tb-left.x + tb-folders.x;
-            y: 74px;
+            y: 102px;
             width: 224px;
             height: 374px;
             border-radius: 16px * M3.radius-scale;
@@ -7609,6 +7698,7 @@ export component MainWindow inherits Window {
 
         Rectangle {
             width: 248px;
+            height: ctx-layout.preferred-height;
             x: max(10px, min(root.instance-ctx-x, root.width - self.width - 10px));
             y: max(10px, min(root.instance-ctx-y, root.height - self.height - 10px));
             border-radius: 16px * M3.radius-scale;
@@ -7622,9 +7712,10 @@ export component MainWindow inherits Window {
 
             TouchArea {}
 
-            VerticalLayout {
+            ctx-layout := VerticalLayout {
                 padding: 6px;
                 spacing: 2px;
+                alignment: start;
 
                 // Instance header
                 VerticalLayout {
@@ -9934,6 +10025,24 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.theme-reveal-active : Image {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        source: root.theme-reveal-image;
+        image-fit: fill;
+    }
+
+    WindowResizeHandles {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        enabled: !root.window-maximized;
+        drag-resize(dir) => { root.titlebar-resize(dir); }
     }
 
 }

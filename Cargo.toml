@@ -1,12 +1,12 @@
 [package]
 name = "axylauncher"
-version = "0.3.4"
+version = "0.4.0"
 edition = "2021"
 description = "AxyLauncher — Minecraft launcher in Rust inspired by FreesmLauncher with Material Design 3 UI"
 license = "GPL-3.0-only"
 
 [dependencies]
-slint = "1"
+slint = { version = "1", features = ["unstable-winit-030"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "sync", "time", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip"] }

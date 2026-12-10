@@ -10,6 +10,8 @@ mod launcher;
 mod meta;
 mod models;
 mod skins;
+mod theme_reveal;
+mod titlebar;
 mod tray;
 mod ui_icons;
 mod updater;
@@ -1650,11 +1652,13 @@ fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
         || ui.get_setting_bg_instances_path().as_str() != cfg.custom_bg_instances_path.as_str()
         || approx_ne(ui.get_setting_bg_instances_opacity(), cfg.custom_bg_instances_opacity)
         || ui.get_setting_bg_instances_scale() != cfg.custom_bg_instances_scale
+        || ui.global::<M3>().get_hide_panel_bg() != cfg.hide_panel_bg
         || ui.get_setting_show_tray_icon() != cfg.show_tray_icon
         || ui.get_setting_close_action_mode().clamp(0, 2) != cfg.close_action_mode.clamp(0, 2)
         || ui.get_setting_show_news_toolbar() != cfg.show_news_toolbar
         || ui.get_setting_use_native_file_dialog() != cfg.use_native_file_dialog
         || ui.get_setting_discord_rpc_launcher() != cfg.discord_rpc_launcher
+        || ui.get_setting_discord_rpc_detailed() != cfg.discord_rpc_detailed
         || ui.get_setting_auto_check_updates() != cfg.auto_check_updates
         || ui.get_setting_update_hours_str().trim().parse::<u32>().ok().map(|v| v.min(720)) != Some(cfg.update_check_interval_hours)
         || ui.get_setting_update_channel().as_str() != cfg.update_channel.as_str()
@@ -1746,11 +1750,77 @@ fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
         || ui.get_setting_horizon_url().as_str() != cfg.horizon_repo_url.as_str()
         || ui.get_setting_custom_news_url().trim() != cfg.custom_news_url.trim()
         || ui.get_setting_msa_client_id().trim() != cfg.msa_client_id.trim()
-        || ui.get_setting_discord_client_id().trim() != cfg.discord_client_id.trim()
         || ui.get_setting_modrinth_token().trim() != cfg.modrinth_api_token.trim()
         || ui.get_setting_cf_api_key().as_str() != cfg.curseforge_api_key.as_str()
         || ui.get_setting_cf_fallback_modrinth() != cfg.cf_fallback_to_modrinth
         || ui.get_setting_technic_key().trim() != cfg.technic_api_key.trim()
+}
+
+fn sync_selected_instance_to_ui(ui: &MainWindow, cfg: &LauncherConfig) {
+    let sel_id = cfg.selected_instance_id.as_deref();
+    let current_list = ui.get_instances();
+    let mut selected_idx: i32 = -1;
+    if let Some(target_id) = sel_id {
+        for idx in 0..current_list.row_count() {
+            if let Some(row) = current_list.row_data(idx) {
+                if row.id.as_str() == target_id {
+                    selected_idx = idx as i32;
+                    break;
+                }
+            }
+        }
+    }
+    ui.set_selected_instance_index(selected_idx);
+
+    if let Some(inst) = cfg
+        .instances
+        .iter()
+        .find(|i| Some(i.id.as_str()) == sel_id)
+    {
+        ui.set_selected_instance_name(inst.name.clone().into());
+        ui.set_selected_instance_group(inst.group.clone().into());
+        ui.set_selected_instance_mc(inst.mc_version.clone().into());
+        ui.set_selected_instance_loader(inst.loader.as_str().into());
+        ui.set_selected_instance_loader_ver(inst.loader_version.clone().into());
+        let norm_ic = normalize_icon_id(inst.icon_id);
+        ui.set_selected_instance_icon_id(norm_ic);
+        ui.set_selected_instance_icon_image(resolve_instance_icon_image(
+            norm_ic,
+            &inst.custom_icon_path,
+        ));
+        ui.set_selected_instance_playtime(inst.playtime_label(cfg.always_show_hours).into());
+        let of_str = if (inst.optifine_enabled && inst.loader == LoaderType::Forge)
+            || inst.loader == LoaderType::OptiFine
+        {
+            inst.optifine_version
+                .clone()
+                .unwrap_or_else(|| "Включен".to_string())
+        } else {
+            "Выключен".to_string()
+        };
+        ui.set_selected_instance_optifine(of_str.into());
+
+        let eff_ram = if inst.loader == LoaderType::Horizon {
+            "Native Rust".to_string()
+        } else if inst.override_memory {
+            format!(
+                "{} МБ (своя)",
+                inst.custom_max_memory_mb.unwrap_or(cfg.max_memory_mb)
+            )
+        } else {
+            format!("{} МБ", cfg.max_memory_mb)
+        };
+        ui.set_selected_instance_effective_ram(eff_ram.into());
+    } else {
+        ui.set_selected_instance_name("".into());
+        ui.set_selected_instance_group("".into());
+        ui.set_selected_instance_mc("".into());
+        ui.set_selected_instance_loader("".into());
+        ui.set_selected_instance_loader_ver("".into());
+        ui.set_selected_instance_playtime("".into());
+        ui.set_selected_instance_optifine("Выключен".into());
+        ui.set_selected_instance_effective_ram("".into());
+    }
 }
 
 fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
@@ -1847,56 +1917,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
 
     ui.set_instances(ModelRc::from(Rc::new(VecModel::from(ui_instances))));
     ui.set_selected_instance_index(selected_idx);
-
-    if let Some(inst) = cfg
-        .instances
-        .iter()
-        .find(|i| Some(&i.id) == cfg.selected_instance_id.as_ref())
-    {
-        ui.set_selected_instance_name(inst.name.clone().into());
-        ui.set_selected_instance_group(inst.group.clone().into());
-        ui.set_selected_instance_mc(inst.mc_version.clone().into());
-        ui.set_selected_instance_loader(inst.loader.as_str().into());
-        ui.set_selected_instance_loader_ver(inst.loader_version.clone().into());
-        let norm_ic = normalize_icon_id(inst.icon_id);
-        ui.set_selected_instance_icon_id(norm_ic);
-        ui.set_selected_instance_icon_image(resolve_instance_icon_image(
-            norm_ic,
-            &inst.custom_icon_path,
-        ));
-        ui.set_selected_instance_playtime(inst.playtime_label(cfg.always_show_hours).into());
-        let of_str = if (inst.optifine_enabled && inst.loader == LoaderType::Forge)
-            || inst.loader == LoaderType::OptiFine
-        {
-            inst.optifine_version
-                .clone()
-                .unwrap_or_else(|| "Включен".to_string())
-        } else {
-            "Выключен".to_string()
-        };
-        ui.set_selected_instance_optifine(of_str.into());
-
-        let eff_ram = if inst.loader == LoaderType::Horizon {
-            "Native Rust".to_string()
-        } else if inst.override_memory {
-            format!(
-                "{} МБ (своя)",
-                inst.custom_max_memory_mb.unwrap_or(cfg.max_memory_mb)
-            )
-        } else {
-            format!("{} МБ", cfg.max_memory_mb)
-        };
-        ui.set_selected_instance_effective_ram(eff_ram.into());
-    } else {
-        ui.set_selected_instance_name("".into());
-        ui.set_selected_instance_group("".into());
-        ui.set_selected_instance_mc("".into());
-        ui.set_selected_instance_loader("".into());
-        ui.set_selected_instance_loader_ver("".into());
-        ui.set_selected_instance_playtime("".into());
-        ui.set_selected_instance_optifine("Выключен".into());
-        ui.set_selected_instance_effective_ram("".into());
-    }
+    sync_selected_instance_to_ui(ui, cfg);
 
     let total_mins: u64 = cfg.instances.iter().map(|i| i.total_playtime_minutes).sum();
     let total_pt = if total_mins == 0 {
@@ -2006,6 +2027,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_bg_instances_path(cfg.custom_bg_instances_path.clone().into());
     ui.set_setting_bg_instances_opacity(cfg.custom_bg_instances_opacity);
     ui.set_setting_bg_instances_scale(cfg.custom_bg_instances_scale);
+    ui.global::<M3>().set_hide_panel_bg(cfg.hide_panel_bg);
     sync_custom_bg_images(ui, cfg);
 
     ui.set_setting_show_tray_icon(cfg.show_tray_icon);
@@ -2013,7 +2035,8 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_show_news_toolbar(cfg.show_news_toolbar);
     ui.set_setting_use_native_file_dialog(cfg.use_native_file_dialog);
     ui.set_setting_discord_rpc_launcher(cfg.discord_rpc_launcher);
-    ui.set_setting_discord_client_id(cfg.discord_client_id.clone().into());
+    ui.set_setting_discord_rpc_detailed(cfg.discord_rpc_detailed);
+    ui.set_settings_has_unsaved(false);
     ui.set_setting_auto_check_updates(cfg.auto_check_updates);
     ui.set_setting_update_hours_str(cfg.update_check_interval_hours.to_string().into());
     ui.set_setting_update_channel(cfg.update_channel.clone().into());
@@ -2334,6 +2357,7 @@ fn sync_discord_launcher_state(
     discord: &DiscordRpcController,
     cfg: &LauncherConfig,
     launcher_start_ts: u64,
+    active_tab: i32,
 ) {
     let sel_inst = cfg
         .instances
@@ -2342,8 +2366,10 @@ fn sync_discord_launcher_state(
         .map(|i| (i.name.as_str(), i.mc_version.as_str(), i.loader.as_str()));
     discord.set_launcher_presence(
         cfg.discord_rpc_launcher,
+        cfg.discord_rpc_detailed,
+        active_tab,
         sel_inst,
-        &cfg.discord_client_id,
+        "",
         launcher_start_ts,
     );
 }
@@ -2463,6 +2489,39 @@ fn main() -> Result<()> {
             .push(format!("[UI] Failed to set Wayland app_id: {}", e));
     }
     ui.set_app_icon(render_logo_slint_image(128));
+    let theme_reveal = theme_reveal::ThemeRevealController::new();
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let reveal = theme_reveal.clone();
+        ui.on_toggle_theme_reveal(move |origin_x, origin_y, new_light, persist| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            reveal.trigger(&ui, origin_x, origin_y, new_light);
+            if persist {
+                let mut cfg = config.lock().unwrap();
+                cfg.light_theme = new_light;
+                save_config(&data_dir, &cfg);
+                ui.set_settings_has_unsaved(has_unsaved_settings(&ui, &cfg));
+            } else {
+                let cfg = config.lock().unwrap();
+                ui.set_settings_has_unsaved(has_unsaved_settings(&ui, &cfg));
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        ui.on_check_settings_dirty(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let cfg = config.lock().unwrap();
+                ui.set_settings_has_unsaved(has_unsaved_settings(&ui, &cfg));
+            }
+        });
+    }
+
     let discord_ctrl = {
         let ui_weak_rpc = ui.as_weak();
         let log_buf_rpc = log_buf.clone();
@@ -2509,7 +2568,7 @@ fn main() -> Result<()> {
                 cfg.use_system_locale = use_sys;
                 save_config(&data_dir_lang, &cfg);
                 tray_lang.refresh_labels();
-                sync_discord_launcher_state(&discord_lang, &cfg, launcher_start_ts);
+                sync_discord_launcher_state(&discord_lang, &cfg, launcher_start_ts, ui.get_active_tab());
             }
         });
     }
@@ -2518,7 +2577,7 @@ fn main() -> Result<()> {
     {
         let cfg_guard = config.lock().unwrap();
         sync_ui_from_config(&ui, &cfg_guard);
-        sync_discord_launcher_state(&discord_ctrl, &cfg_guard, launcher_start_ts);
+        sync_discord_launcher_state(&discord_ctrl, &cfg_guard, launcher_start_ts, 0);
         let repos = default_repo_rows(&cfg_guard);
         ui.set_repositories(ModelRc::from(Rc::new(VecModel::from(repos))));
         if !cfg_guard.first_run_completed {
@@ -3393,11 +3452,13 @@ fn main() -> Result<()> {
                 cfg.selected_instance_id = Some(id_str.clone());
             }
             save_config(&data_dir, &cfg);
-            sync_discord_launcher_state(&discord_ctrl, &cfg, launcher_start_ts);
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_show_export_menu(false);
-                sync_ui_from_config(&ui, &cfg);
+                sync_selected_instance_to_ui(&ui, &cfg);
                 sync_instance_console_to_ui(&ui, &instance_logs, &id_str);
+                sync_discord_launcher_state(&discord_ctrl, &cfg, launcher_start_ts, ui.get_active_tab());
+            } else {
+                sync_discord_launcher_state(&discord_ctrl, &cfg, launcher_start_ts, 0);
             }
         });
     }
@@ -3428,6 +3489,7 @@ fn main() -> Result<()> {
         let config = config.clone();
         let data_dir = data_dir.clone();
         let instance_logs = instance_logs.clone();
+        let discord_edit = discord_ctrl.clone();
         ui.on_open_edit_instance(move || {
             let (l_idx, mc, snaps, has_modpack) = {
                 let cfg = config.lock().unwrap();
@@ -3438,6 +3500,7 @@ fn main() -> Result<()> {
                 }
                 ui.set_edit_subtab(1);
                 ui.set_active_tab(5);
+                sync_discord_launcher_state(&discord_edit, &cfg, launcher_start_ts, 5);
                 (
                     ui.get_edit_inst_loader_idx(),
                     ui.get_edit_inst_mc(),
@@ -4574,11 +4637,7 @@ fn main() -> Result<()> {
                         loader_ver.to_string(),
                         of_enabled,
                         if of_enabled { Some(of_v) } else { None },
-                        if loader == LoaderType::Horizon {
-                            "Native Rust"
-                        } else {
-                            "Готов"
-                        },
+                        "Готов",
                     );
                     inst.icon_id = chosen_icon_id;
                     inst.custom_icon_path = chosen_custom_icon;
@@ -5296,7 +5355,8 @@ fn main() -> Result<()> {
             } else {
                 cfg_snapshot.discord_rpc_launcher
             };
-            let discord_cid = cfg_snapshot.discord_client_id.clone();
+            let discord_detailed = cfg_snapshot.discord_rpc_detailed;
+            let discord_cid = String::new();
             let quit_after_close = if inst.override_window {
                 inst.custom_quit_after_close
             } else {
@@ -5441,6 +5501,7 @@ fn main() -> Result<()> {
                 }
                 discord_run.set_game_presence(
                     discord_game_enabled,
+                    discord_detailed,
                     &inst_name,
                     &inst_mc,
                     &inst_loader_str,
@@ -5499,7 +5560,7 @@ fn main() -> Result<()> {
                         i18n::translate_current("Готов"),
                     );
                     if !still_running {
-                        sync_discord_launcher_state(&discord_run, &cfg, launcher_start_ts);
+                        sync_discord_launcher_state(&discord_run, &cfg, launcher_start_ts, 0);
                     }
                 }
 
@@ -6552,6 +6613,7 @@ fn main() -> Result<()> {
                 cfg.custom_bg_instances_path = ui.get_setting_bg_instances_path().to_string();
                 cfg.custom_bg_instances_opacity = ui.get_setting_bg_instances_opacity();
                 cfg.custom_bg_instances_scale = ui.get_setting_bg_instances_scale();
+                cfg.hide_panel_bg = ui.global::<M3>().get_hide_panel_bg();
 
                 cfg.show_tray_icon = ui.get_setting_show_tray_icon();
                 cfg.close_action_mode = ui.get_setting_close_action_mode().clamp(0, 2);
@@ -6559,6 +6621,7 @@ fn main() -> Result<()> {
                 cfg.show_news_toolbar = ui.get_setting_show_news_toolbar();
                 cfg.use_native_file_dialog = ui.get_setting_use_native_file_dialog();
                 cfg.discord_rpc_launcher = ui.get_setting_discord_rpc_launcher();
+                cfg.discord_rpc_detailed = ui.get_setting_discord_rpc_detailed();
                 cfg.auto_check_updates = ui.get_setting_auto_check_updates();
                 if let Ok(h) = ui.get_setting_update_hours_str().trim().parse::<u32>() {
                     cfg.update_check_interval_hours = h.min(720);
@@ -6693,7 +6756,6 @@ fn main() -> Result<()> {
                 cfg.horizon_repo_url = ui.get_setting_horizon_url().to_string();
                 cfg.custom_news_url = ui.get_setting_custom_news_url().trim().to_string();
                 cfg.msa_client_id = ui.get_setting_msa_client_id().trim().to_string();
-                cfg.discord_client_id = ui.get_setting_discord_client_id().trim().to_string();
                 cfg.modrinth_api_token = ui.get_setting_modrinth_token().trim().to_string();
                 cfg.curseforge_api_key = ui.get_setting_cf_api_key().to_string();
                 if !cfg.curseforge_api_key.trim().is_empty() {
@@ -6703,11 +6765,12 @@ fn main() -> Result<()> {
                 cfg.technic_api_key = ui.get_setting_technic_key().trim().to_string();
 
                 save_config(&data_dir, &cfg);
+                ui.set_settings_has_unsaved(false);
                 tray_ctrl.set_enabled(cfg.show_tray_icon, "");
                 if !cfg.discord_rpc_launcher {
                     ui.set_discord_rpc_error(false);
                 }
-                sync_discord_launcher_state(&discord_ctrl, &cfg, launcher_start_ts);
+                sync_discord_launcher_state(&discord_ctrl, &cfg, launcher_start_ts, ui.get_active_tab());
                 if let Ok(new_meta) = MetaClient::from_config(&cfg) {
                     *meta_holder.lock().unwrap() = Arc::new(new_meta);
                 }
@@ -6728,6 +6791,7 @@ fn main() -> Result<()> {
     {
         let ui_weak = ui.as_weak();
         let config = config.clone();
+        let discord_tab = discord_ctrl.clone();
         ui.on_request_tab_switch(move |target_tab| {
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_active_tab() == 3 && target_tab != 3 {
@@ -6739,6 +6803,10 @@ fn main() -> Result<()> {
                     }
                 }
                 ui.set_active_tab(target_tab);
+                {
+                    let cfg = config.lock().unwrap();
+                    sync_discord_launcher_state(&discord_tab, &cfg, launcher_start_ts, target_tab);
+                }
                 if target_tab == 2 {
                     ui.invoke_refresh_news(ui.get_news_filter_idx());
                 } else if target_tab == 1 {
@@ -6919,6 +6987,8 @@ fn main() -> Result<()> {
                                     if let Some(img) = load_slint_image_any(std::path::Path::new(&chosen_c)) {
                                         ui.set_custom_bg_launcher_image(img);
                                         ui.set_has_launcher_bg_image(true);
+                                    } else {
+                                        ui.set_has_launcher_bg_image(false);
                                     }
                                 }
                                 "bg_instances" => {
@@ -6927,6 +6997,8 @@ fn main() -> Result<()> {
                                     if let Some(img) = load_slint_image_any(std::path::Path::new(&chosen_c)) {
                                         ui.set_custom_bg_instances_image(img);
                                         ui.set_has_instances_bg_image(true);
+                                    } else {
+                                        ui.set_has_instances_bg_image(false);
                                     }
                                 }
                                 "import_archive" => ui.set_import_archive_path(chosen_c.into()),
@@ -8423,6 +8495,32 @@ fn main() -> Result<()> {
         let ui_weak = ui.as_weak();
         let config = config.clone();
         let tray_ctrl = tray_ctrl.clone();
+        titlebar::bind(&ui, move || {
+            let mode = config.lock().unwrap().close_action_mode;
+            match mode {
+                1 => {
+                    tray_ctrl.set_enabled(true, "");
+                    if let Some(ui) = ui_weak.upgrade() {
+                        let _ = ui.hide();
+                    }
+                }
+                2 => {
+                    let _ = slint::quit_event_loop();
+                }
+                _ => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_close_confirm_remember(false);
+                        ui.set_show_close_confirm_modal(true);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let tray_ctrl = tray_ctrl.clone();
         ui.window().on_close_requested(move || {
             let mode = config.lock().unwrap().close_action_mode;
             match mode {
@@ -9007,7 +9105,7 @@ mod tests {
             {
                 let _cloned = ctrl.clone();
             }
-            ctrl.set_launcher_presence(false, None, "", 0);
+            ctrl.set_launcher_presence(false, true, 0, None, "", 0);
         }
 
         let non_zero = buf.iter().filter(|p| p.0 != 0).count();
@@ -9074,7 +9172,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.3.4"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.4.0"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]
@@ -9158,5 +9256,238 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_readme_screenshots() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::Platform;
+        use slint::{PhysicalSize, Rgb8Pixel};
+
+        struct ShotPlatform {
+            window: Rc<MinimalSoftwareWindow>,
+        }
+        impl Platform for ShotPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.window.clone())
+            }
+        }
+
+        let sw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        sw.set_size(PhysicalSize::new(1260, 800));
+        let _ = slint::platform::set_platform(Box::new(ShotPlatform { window: sw.clone() }));
+
+        let ui = MainWindow::new().expect("MainWindow init");
+        ui.global::<Tr>()
+            .on_translate(|key, _rev| SharedString::from(i18n::translate_current(key.as_str())));
+        ui.set_app_icon(render_logo_slint_image(128));
+
+        let mut cfg = LauncherConfig::default();
+        cfg.language = "English (US)".to_string();
+        cfg.use_system_locale = false;
+        cfg.theme_scheme = 5;
+        cfg.light_theme = false;
+        cfg.enable_ui_animations = false;
+
+        let mut i1 = Instance::new_default(
+            "fabric-1.21.4".into(),
+            "Fabric 1.21.4 Optimized".into(),
+            "Survival".into(),
+            "1.21.4".into(),
+            LoaderType::Fabric,
+            "0.16.10".into(),
+            false,
+            None,
+            "Готов",
+        );
+        i1.icon_id = 1;
+        i1.total_playtime_minutes = 415;
+
+        let mut i2 = Instance::new_default(
+            "neoforge-1.21.1".into(),
+            "NeoForge Tech & Magic".into(),
+            "Modpacks".into(),
+            "1.21.1".into(),
+            LoaderType::NeoForge,
+            "21.1.128".into(),
+            false,
+            None,
+            "Готов",
+        );
+        i2.icon_id = 7;
+        i2.total_playtime_minutes = 185;
+
+        let mut i3 = Instance::new_default(
+            "forge-1.20.1".into(),
+            "Forge 1.20.1 + Shaders".into(),
+            "Modpacks".into(),
+            "1.20.1".into(),
+            LoaderType::Forge,
+            "47.3.12".into(),
+            true,
+            Some("HD_U_I6".into()),
+            "Готов",
+        );
+        i3.icon_id = 14;
+        i3.total_playtime_minutes = 95;
+
+        let mut i4 = Instance::new_default(
+            "horizon-rust".into(),
+            "Horizon (Minecraft on Rust)".into(),
+            "Clients".into(),
+            "26.3".into(),
+            LoaderType::Horizon,
+            "latest".into(),
+            false,
+            None,
+            "Готов",
+        );
+        i4.icon_id = 22;
+
+        let mut i5 = Instance::new_default(
+            "vanilla-1.21.4".into(),
+            "Vanilla 1.21.4".into(),
+            "Survival".into(),
+            "1.21.4".into(),
+            LoaderType::Vanilla,
+            "".into(),
+            false,
+            None,
+            "Готов",
+        );
+        i5.icon_id = 0;
+
+        cfg.instances = vec![i1, i2, i3, i4, i5];
+        cfg.selected_instance_id = Some("fabric-1.21.4".to_string());
+        cfg.accounts.push(Account {
+            id: "demo-acc".into(),
+            username: "Steve".into(),
+            uuid: "8667ba71b85a4004af54457a9734eed7".into(),
+            account_type: AccountType::Microsoft,
+            access_token: String::new(),
+            refresh_token: None,
+            auth_server_url: None,
+            auth_login_url: None,
+            auth_refresh_url: None,
+        });
+        cfg.selected_account_id = Some("demo-acc".into());
+
+        sync_ui_from_config(&ui, &cfg);
+        ui.set_status_text("Готов".into());
+        ui.set_available_mc_versions(ModelRc::from(Rc::new(VecModel::from(vec![
+            SharedString::from("1.21.4"),
+            SharedString::from("1.21.3"),
+            SharedString::from("1.21.1"),
+            SharedString::from("1.20.6"),
+            SharedString::from("1.20.4"),
+            SharedString::from("1.20.1"),
+            SharedString::from("1.19.4"),
+            SharedString::from("1.19.2"),
+            SharedString::from("1.18.2"),
+            SharedString::from("1.16.5"),
+            SharedString::from("1.12.2"),
+        ]))));
+        ui.set_available_loader_versions(ModelRc::from(Rc::new(VecModel::from(vec![
+            SharedString::from("0.16.10"),
+            SharedString::from("0.16.9"),
+            SharedString::from("0.16.7"),
+            SharedString::from("0.16.5"),
+        ]))));
+        ui.set_modpack_search_results(ModelRc::from(Rc::new(VecModel::from(vec![
+            UiModHit {
+                project_id: "fabulously-optimized".into(),
+                provider: "Modrinth".into(),
+                title: "Fabulously Optimized".into(),
+                author: "robotkoer".into(),
+                description: "A simple Minecraft modpack focusing on performance and graphics enhancements.".into(),
+                downloads: "14.2M".into(),
+                mc_version: "1.21.4".into(),
+                loader: "Fabric".into(),
+                icon: instance_icon_image(1),
+            },
+            UiModHit {
+                project_id: "simply-optimized".into(),
+                provider: "Modrinth".into(),
+                title: "Simply Optimized".into(),
+                author: "hyperdefined".into(),
+                description: "High-FPS optimization modpack tuned for modern Fabric versions.".into(),
+                downloads: "6.8M".into(),
+                mc_version: "1.21.4".into(),
+                loader: "Fabric".into(),
+                icon: instance_icon_image(5),
+            },
+            UiModHit {
+                project_id: "cobblemon-modpack".into(),
+                provider: "Modrinth".into(),
+                title: "Cobblemon Official Modpack".into(),
+                author: "Cobblemon".into(),
+                description: "The official Cobblemon experience with quality-of-life and performance mods.".into(),
+                downloads: "3.9M".into(),
+                mc_version: "1.21.1".into(),
+                loader: "NeoForge".into(),
+                icon: instance_icon_image(12),
+            },
+            UiModHit {
+                project_id: "additive".into(),
+                provider: "Modrinth".into(),
+                title: "Additive".into(),
+                author: "Devon".into(),
+                description: "Performance and OptiFine parity pack built for Fabric and Quilt.".into(),
+                downloads: "2.1M".into(),
+                mc_version: "1.21.4".into(),
+                loader: "Fabric".into(),
+                icon: instance_icon_image(18),
+            },
+        ]))));
+
+        let out_dir = PathBuf::from("docs/screenshots");
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        let render_to = |filename: &str| {
+            let mut buf = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 1260 * 800];
+            sw.draw_if_needed(|renderer| {
+                renderer.render(&mut buf, 1260);
+            });
+            sw.request_redraw();
+            sw.draw_if_needed(|renderer| {
+                renderer.render(&mut buf, 1260);
+            });
+            let mut raw = Vec::with_capacity(1260 * 800 * 3);
+            for p in &buf {
+                raw.push(p.r);
+                raw.push(p.g);
+                raw.push(p.b);
+            }
+            let img = image::RgbImage::from_raw(1260, 800, raw).expect("rgb image");
+            img.save(out_dir.join(filename)).expect("save screenshot");
+        };
+
+        // 1. Main Instances view
+        ui.set_active_tab(0);
+        ui.set_show_create_modal(false);
+        render_to("instances.png");
+
+        // 2. Create Instance modal (Custom Instance)
+        ui.set_new_inst_name("My Fabric World".into());
+        ui.set_new_inst_mc_version("1.21.4".into());
+        ui.set_new_inst_loader_idx(1);
+        ui.set_new_inst_loader_version("0.16.10".into());
+        ui.set_create_mode_idx(0);
+        ui.set_show_create_modal(true);
+        render_to("create_instance.png");
+
+        // 3. Modpack Browser modal
+        ui.set_create_mode_idx(1);
+        ui.set_external_provider_idx(0);
+        render_to("modpacks.png");
+
+        // 4. Settings view (Appearance)
+        ui.set_show_create_modal(false);
+        ui.set_active_tab(3);
+        ui.set_settings_subtab(0);
+        render_to("settings.png");
     }
 }

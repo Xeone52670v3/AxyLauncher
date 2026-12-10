@@ -1,17 +1,72 @@
 **Language:** English | [Русский](README.ru.md)
 
+<p align="center">
+  <img src="packaging/axylauncher.svg" width="128" height="128" alt="AxyLauncher Logo" />
+</p>
+
 # AxyLauncher
 
-A Minecraft launcher written in Rust with a Slint UI styled after Material Design 3, inspired by FreesmLauncher.
+A lightweight, native Minecraft launcher written in Rust with a Slint UI styled after Material Design 3, inspired by FreesmLauncher and Prism Launcher.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/instances.png" alt="Instances view" width="100%" /><br />
+      <sub><b>Instances</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/create_instance.png" alt="Create instance" width="100%" /><br />
+      <sub><b>Create Instance</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/screenshots/modpacks.png" alt="Modpack browser" width="100%" /><br />
+      <sub><b>Modpacks</b></sub>
+    </td>
+    <td align="center">
+      <img src="docs/screenshots/settings.png" alt="Settings" width="100%" /><br />
+      <sub><b>Settings</b></sub>
+    </td>
+  </tr>
+</table>
 
 ## Features
 
-- **Mod loaders and clients:** Vanilla, Fabric, Forge, NeoForge, LiteLoader, OptiFine, LabyMod, and Horizon.
-- **Content catalog:** Search and install mods, modpacks, resource packs, shaders, data packs, and worlds from Modrinth, CurseForge, FTB, ATLauncher, Technic, and Prism.
-- **Import and export:** Install `.mrpack` and generic archives, and export instances as Modrinth `.mrpack`, CurseForge zip, or Prism zip.
-- **Accounts and skins:** Offline mode, Microsoft Device Flow, and Yggdrasil login, with `authlib-injector` and `loki` agent backends plus skin and cape import by username or URL.
-- **Java and launch:** Automatic system Java detection, managed Java downloads, native library extraction, live game logs, and automatic clipboard copy for new screenshots.
-- **Customization and extras:** Dynamic Material 3 color palettes from a custom accent color, built-in pixel-art and custom instance icons, an optional procedural cat overlay, Discord Rich Presence, Linux system tray support, and 9 UI languages (`ru`, `en`, `uk`, `es`, `fr`, `de`, `pl`, `zh`, `ja`).
+### Mod Loaders & Clients
+- **Supported loaders:** Vanilla, Fabric, Quilt, Forge, NeoForge, LiteLoader, OptiFine, LabyMod 4, and Horizon (native Rust Minecraft client).
+- **Custom loaders & components:** Add custom loader JARs, jarmods, Java agents, and JSON patches per instance.
+
+### Instance Management
+- **Prism-style workflow:** Group, search, and sort instances by name, last launch time, or playtime.
+- **Right-click context menu:** Quick actions directly from any instance card — launch, launch offline, stop game, edit, jump to mods or settings, open folder, copy, export, or delete.
+- **Multi-instance support:** Optional simultaneous launch of multiple game instances.
+- **Shared Minecraft config:** Optional symlinked `options.txt` across selected instances to keep controls, graphics, and audio settings synchronized.
+- **Import, export & migration:** Import `.mrpack` and `.zip` archives, export instances to Prism / Freesm (`.zip`), CurseForge (`.zip`), or Modrinth (`.mrpack`), and migrate existing instances from external launchers.
+
+### Content Catalog & Updates
+- **Built-in browser:** Search and install mods, modpacks, resource packs, shaders, data packs, and worlds from Modrinth, CurseForge, FTB, ATLauncher, Technic, and Prism.
+- **Smart mod management:** Automatic required dependency installation, conflict/duplicate detection, version picker, and one-click or pre-launch Modrinth mod auto-updates.
+
+### Accounts, Auth & Skins
+- **Authentication:** Offline accounts, Microsoft (Device Code Flow), Ely.by, LittleSkin, and custom Yggdrasil servers.
+- **Authlib patchers:** Built-in support for `authlib-injector` and `unmojang/Loki` with automatic downloads, custom JAR override, and metadata prefetching.
+- **Skins & capes:** Upload/manage Microsoft skins and capes, or import skins by username or URL.
+
+### Java, Performance & Diagnostics
+- **Automatic Java management:** Detects system Java installations and automatically downloads matching Adoptium Temurin runtimes when required.
+- **Per-instance overrides:** Custom RAM limits, JVM arguments, window size, environment variables, pre-launch / wrapper / post-exit commands, and Linux tweaks (X11 backend, Zink, discrete GPU, GameMode, MangoHud, system GLFW/OpenAL).
+- **Live console & crash analyzer:** Always-English diagnostic logs, per-instance and global consoles with level filters, automatic crash cause diagnostics, and one-click log upload.
+- **Screenshots:** Built-in screenshot viewer with automatic clipboard copy for new screenshots.
+
+### Customization & Extras
+- **Material Design 3 theming:** 7 built-in palettes (including Catppuccin Mocha and Rosé Pine), dynamic palette generation from any custom hex accent color, light and dark modes with smooth radial transition animation, and adjustable widget styles & fonts.
+- **Backgrounds & transparent panels:** Custom background images for the launcher and/or instances list, optional "Hide panel backgrounds" mode for full wallpaper visibility across all views, procedural or custom cat packs, and optional snow effect.
+- **Custom icons:** Built-in pixel-art icons, custom instance icons, icon packs, and custom launcher logo.
+- **Discord Rich Presence:** Native IPC support on Linux (including Flatpak/Vesktop/Snap), macOS, and Windows, with detailed current-activity tracking (browsing instances, editing an instance, configuring launcher, playing) and a toggle to hide detailed activity.
+- **System integration & updates:** System tray support (Linux & Windows), native file dialogs, built-in GitHub auto-updater, and 9 UI languages (`ru`, `en`, `uk`, `es`, `fr`, `de`, `pl`, `zh`, `ja`).
 
 ## Installing
 

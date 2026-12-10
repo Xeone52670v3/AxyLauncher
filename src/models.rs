@@ -614,9 +614,10 @@ impl Instance {
 
     pub fn playtime_label(&self, always_hours: bool) -> String {
         if self.total_playtime_minutes == 0 {
-            self.last_played
-                .clone()
-                .unwrap_or_else(|| "Готов".to_string())
+            match self.last_played.as_deref() {
+                Some(s) if !s.is_empty() && s != "Native Rust" => s.to_string(),
+                _ => "Готов".to_string(),
+            }
         } else if always_hours {
             format!("{:.1} ч", self.total_playtime_minutes as f64 / 60.0)
         } else if self.total_playtime_minutes >= 60 {
@@ -820,6 +821,8 @@ pub struct LauncherConfig {
     pub custom_bg_instances_opacity: f32,
     #[serde(default = "default_bg_scale")]
     pub custom_bg_instances_scale: i32,
+    #[serde(default)]
+    pub hide_panel_bg: bool,
     #[serde(default = "default_console_font")]
     pub console_font_family: String,
     #[serde(default = "default_console_font_size")]
@@ -845,6 +848,8 @@ pub struct LauncherConfig {
     pub use_native_file_dialog: bool,
     #[serde(default = "default_true")]
     pub discord_rpc_launcher: bool,
+    #[serde(default = "default_true")]
+    pub discord_rpc_detailed: bool,
     #[serde(default)]
     pub discord_client_id: String,
     #[serde(default = "default_true")]
@@ -1149,6 +1154,7 @@ impl Default for LauncherConfig {
             custom_bg_instances_path: String::new(),
             custom_bg_instances_opacity: default_bg_opacity(),
             custom_bg_instances_scale: default_bg_scale(),
+            hide_panel_bg: false,
             console_font_family: default_console_font(),
             console_font_size: default_console_font_size(),
             console_colorize_logs: true,
@@ -1161,6 +1167,7 @@ impl Default for LauncherConfig {
             show_news_toolbar: true,
             use_native_file_dialog: true,
             discord_rpc_launcher: true,
+            discord_rpc_detailed: true,
             discord_client_id: String::new(),
             auto_check_updates: true,
             update_check_interval_hours: default_update_hours(),
