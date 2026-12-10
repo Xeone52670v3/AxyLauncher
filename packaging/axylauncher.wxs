@@ -16,7 +16,7 @@
     </StandardDirectory>
 
     <Component Id="MainExecutable" Directory="INSTALLFOLDER" Guid="2B9D4E1A-6C83-4F2A-9D1E-5A7C3B8E0F41">
-      <File Id="AxyLauncherExe" Source="target\release\axylauncher.exe" KeyPath="yes" />
+      <File Id="AxyLauncherExe" Source="$(var.ExePath)" KeyPath="yes" />
     </Component>
 
     <Component Id="ApplicationShortcut" Directory="ApplicationProgramsFolder" Guid="9E1C7A3F-4D52-4B8E-8C21-6F3A9D5B2E74">

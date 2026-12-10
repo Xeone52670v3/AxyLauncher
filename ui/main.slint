@@ -2219,6 +2219,7 @@ export component MainWindow inherits Window {
     in-out property <string> update-asset-url: "";
     in-out property <string> update-install-kind-label: "";
     in-out property <bool> update-available: false;
+    in-out property <string> update-latest-tag: "";
     callback check-launcher-updates();
     callback install-launcher-update();
     in-out property <int> launcher-inner-tab: 0; // 0=Возможности и Папки, 1=Интерфейс, 2=Моды, 3=Консоль, 4=Задачи
@@ -7515,6 +7516,45 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 10px;
                     horizontal-stretch: 0;
+                    if root.update-available : Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: upd-sb-t.has-hover ? M3.primary : M3.primary-container;
+                        border-width: 1px;
+                        border-color: M3.primary;
+                        animate background { duration: 120ms; }
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            spacing: 5px;
+                            alignment: center;
+
+                            Path {
+                                width: 12px;
+                                height: 12px;
+                                y: (parent.height - self.height) / 2;
+                                commands: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                fill: upd-sb-t.has-hover ? M3.on-primary : M3.on-primary-container;
+                            }
+                            Text {
+                                text: Tr.t("Доступно обновление") + (root.update-latest-tag != "" ? ": " + root.update-latest-tag : "");
+                                color: upd-sb-t.has-hover ? M3.on-primary : M3.on-primary-container;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        upd-sb-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.settings-subtab = 7;
+                                root.request-tab-switch(3);
+                            }
+                        }
+                    }
                     if root.setting-discord-rpc-launcher && root.discord-rpc-error : Text {
                         text: Tr.t("Discord RPC: нет подключения");
                         color: M3.error;

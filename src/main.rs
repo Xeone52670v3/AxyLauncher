@@ -3026,6 +3026,7 @@ fn main() -> Result<()> {
                                 if let Some(ui) = ui_weak.upgrade() {
                                     ui.set_update_checking(false);
                                     ui.set_update_available(false);
+                                    ui.set_update_latest_tag("".into());
                                     ui.set_update_can_auto_install(false);
                                     ui.set_update_latest_url(repo_releases_url.into());
                                     ui.set_update_status_key(key.into());
@@ -3077,11 +3078,13 @@ fn main() -> Result<()> {
                             let asset_name = res.asset_name.unwrap_or_default();
                             let asset_url = res.asset_url.unwrap_or_default();
                             let html_url = res.html_url;
+                            let latest_tag = res.tag;
                             let is_newer = res.is_newer;
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_weak.upgrade() {
                                     ui.set_update_checking(false);
                                     ui.set_update_available(is_newer);
+                                    ui.set_update_latest_tag(if is_newer { latest_tag.into() } else { "".into() });
                                     ui.set_update_can_auto_install(can_auto);
                                     ui.set_update_latest_url(html_url.into());
                                     ui.set_update_asset_name(asset_name.into());
@@ -3106,6 +3109,7 @@ fn main() -> Result<()> {
                                 if let Some(ui) = ui_weak.upgrade() {
                                     ui.set_update_checking(false);
                                     ui.set_update_available(false);
+                                    ui.set_update_latest_tag("".into());
                                     ui.set_update_can_auto_install(false);
                                     ui.set_update_status_key(key.into());
                                     ui.set_update_status_detail(detail.into());
@@ -9172,7 +9176,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.4.0"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.4.1"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]
