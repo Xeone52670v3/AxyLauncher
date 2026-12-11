@@ -154,12 +154,6 @@
               flatpak build-update-repo /tmp/flatpak-repo
               flatpak build-bundle /tmp/flatpak-repo out/AxyLauncher-linux-x86_64.flatpak io.github.xeone52670v3.AxyLauncher
 
-          - name: Upload Flatpak x86_64 repo artifact
-            uses: actions/upload-artifact@v4
-            with:
-              name: flatpak-repo-x86_64
-              path: /tmp/flatpak-repo
-
           - uses: actions/upload-artifact@v4
             with:
               name: linux-packages
@@ -232,12 +226,6 @@
               flatpak-builder --user --force-clean --repo=/tmp/flatpak-repo /tmp/flatpak-build packaging/io.github.xeone52670v3.AxyLauncher.yml
               flatpak build-update-repo /tmp/flatpak-repo
               flatpak build-bundle /tmp/flatpak-repo out/AxyLauncher-linux-aarch64.flatpak io.github.xeone52670v3.AxyLauncher
-
-          - name: Upload Flatpak ARM64 repo artifact
-            uses: actions/upload-artifact@v4
-            with:
-              name: flatpak-repo-arm64
-              path: /tmp/flatpak-repo
 
           - uses: actions/upload-artifact@v4
             with:
@@ -358,25 +346,25 @@
               sudo apt-get update
               sudo apt-get install -y flatpak ostree
 
-          - name: Download Flatpak x86_64 repo
+          - name: Download Linux x86_64 artifacts
             uses: actions/download-artifact@v4
             with:
-              name: flatpak-repo-x86_64
-              path: /tmp/flatpak-repo-x86_64
+              name: linux-packages
+              path: /tmp/linux-x86_64
 
-          - name: Download Flatpak ARM64 repo
+          - name: Download Linux ARM64 artifacts
             uses: actions/download-artifact@v4
             with:
-              name: flatpak-repo-arm64
-              path: /tmp/flatpak-repo-arm64
+              name: linux-arm64-packages
+              path: /tmp/linux-arm64
 
-          - name: Merge x86_64 and aarch64 OSTree repos
+          - name: Build multi-arch Flatpak OSTree repo
             run: |
               rm -rf /tmp/flatpak-site
               mkdir -p /tmp/flatpak-site/repo
               ostree init --mode=archive-z2 --repo=/tmp/flatpak-site/repo
-              ostree pull-local /tmp/flatpak-repo-x86_64 --repo=/tmp/flatpak-site/repo
-              ostree pull-local /tmp/flatpak-repo-arm64 --repo=/tmp/flatpak-site/repo
+              flatpak build-import-bundle /tmp/flatpak-site/repo /tmp/linux-x86_64/AxyLauncher-linux-x86_64.flatpak
+              flatpak build-import-bundle /tmp/flatpak-site/repo /tmp/linux-arm64/AxyLauncher-linux-aarch64.flatpak
               flatpak build-update-repo /tmp/flatpak-site/repo
               cat > /tmp/flatpak-site/axylauncher.flatpakrepo << 'EOF'
               [Flatpak Repo]
