@@ -2984,6 +2984,7 @@ fn main() -> Result<()> {
     // Check & auto-install launcher updates via GitHub Releases API (Xeone52670v3/AxyLauncher)
     {
         let install_kind = updater::detect_install_kind();
+        ui.set_app_version(updater::APP_VERSION.into());
         ui.set_update_install_kind_label(install_kind.label().into());
 
         let run_update_check = {
@@ -9176,7 +9177,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.4.1"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.4.2"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]
