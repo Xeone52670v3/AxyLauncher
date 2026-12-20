@@ -8,6 +8,38 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_REPO: &str = "Xeone52670v3/AxyLauncher";
 
 #[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxPkgManager {
+    Pacman,
+    Apt,
+    Dnf,
+    Zypper,
+    Rpm,
+    Dpkg,
+}
+
+impl LinuxPkgManager {
+    pub fn asset_ext(&self) -> &'static str {
+        match self {
+            LinuxPkgManager::Pacman => ".pacman",
+            LinuxPkgManager::Apt | LinuxPkgManager::Dpkg => ".deb",
+            LinuxPkgManager::Dnf | LinuxPkgManager::Zypper | LinuxPkgManager::Rpm => ".rpm",
+        }
+    }
+
+    pub fn log_name(&self) -> &'static str {
+        match self {
+            LinuxPkgManager::Pacman => "pacman",
+            LinuxPkgManager::Apt => "apt",
+            LinuxPkgManager::Dnf => "dnf",
+            LinuxPkgManager::Zypper => "zypper",
+            LinuxPkgManager::Rpm => "rpm",
+            LinuxPkgManager::Dpkg => "dpkg",
+        }
+    }
+}
+
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum InstallKind {
     WindowsMsi {
@@ -21,6 +53,10 @@ pub enum InstallKind {
         appimage_path: PathBuf,
     },
     LinuxFlatpak,
+    LinuxPackageManager {
+        pkg_manager: LinuxPkgManager,
+        exe_path: PathBuf,
+    },
     LinuxSystemPackage,
     MacOsAppBundle {
         app_bundle_path: PathBuf,
@@ -35,7 +71,9 @@ impl InstallKind {
             InstallKind::WindowsPortableExe { .. } => "Портативный .exe (Windows)",
             InstallKind::LinuxAppImage { .. } => "AppImage (Linux)",
             InstallKind::LinuxFlatpak => "Flatpak (Linux)",
-            InstallKind::LinuxSystemPackage => "Системный пакет Linux",
+            InstallKind::LinuxPackageManager { .. } | InstallKind::LinuxSystemPackage => {
+                "Системный пакет Linux"
+            }
             InstallKind::MacOsAppBundle { .. } => "Приложение macOS (.dmg)",
             InstallKind::MacOsManual => "macOS (.dmg)",
         }
@@ -47,6 +85,14 @@ impl InstallKind {
             InstallKind::WindowsPortableExe { .. } => "Portable .exe (Windows)",
             InstallKind::LinuxAppImage { .. } => "AppImage (Linux)",
             InstallKind::LinuxFlatpak => "Flatpak (Linux)",
+            InstallKind::LinuxPackageManager { pkg_manager, .. } => match pkg_manager {
+                LinuxPkgManager::Pacman => "Linux package (pacman)",
+                LinuxPkgManager::Apt => "Linux package (apt/.deb)",
+                LinuxPkgManager::Dnf => "Linux package (dnf/.rpm)",
+                LinuxPkgManager::Zypper => "Linux package (zypper/.rpm)",
+                LinuxPkgManager::Rpm => "Linux package (rpm)",
+                LinuxPkgManager::Dpkg => "Linux package (dpkg/.deb)",
+            },
             InstallKind::LinuxSystemPackage => "Linux system package",
             InstallKind::MacOsAppBundle { .. } => "macOS App (.dmg)",
             InstallKind::MacOsManual => "macOS (.dmg)",
@@ -97,6 +143,17 @@ pub fn detect_install_kind() -> InstallKind {
         }
         if std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists() {
             return InstallKind::LinuxFlatpak;
+        }
+        let is_system_install = exe_path.starts_with("/usr/")
+            || exe_path.starts_with("/opt/")
+            || exe_path.starts_with("/bin/");
+        if is_system_install {
+            if let Some(pkg_manager) = detect_linux_pkg_manager() {
+                return InstallKind::LinuxPackageManager {
+                    pkg_manager,
+                    exe_path,
+                };
+            }
         }
         return InstallKind::LinuxSystemPackage;
     }
@@ -161,23 +218,142 @@ pub fn parse_ver_tuple(raw: &str) -> Vec<u64> {
     parts
 }
 
-fn match_asset_for_kind(
+/// Parse `/etc/os-release` contents and classify the Linux distro family (`arch`, `debian`, `suse`, `rpm`).
+pub fn parse_os_release_distro_family(content: &str) -> Option<&'static str> {
+    let mut id = String::new();
+    let mut id_like = String::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(val) = line.strip_prefix("ID=") {
+            id = val.trim_matches(['"', '\'']).to_ascii_lowercase();
+        } else if let Some(val) = line.strip_prefix("ID_LIKE=") {
+            id_like = val.trim_matches(['"', '\'']).to_ascii_lowercase();
+        }
+    }
+
+    let tokens = id
+        .split_whitespace()
+        .chain(id_like.split_whitespace())
+        .collect::<Vec<_>>();
+
+    for tok in &tokens {
+        match *tok {
+            "arch" | "cachyos" | "endeavouros" | "manjaro" | "garuda" | "artix" | "steamos"
+            | "blackarch" | "rebornos" | "arcolinux" | "archcraft" => return Some("arch"),
+            "debian" | "ubuntu" | "linuxmint" | "pop" | "zorin" | "kali" | "elementary" | "mx"
+            | "raspbian" | "neon" | "parrot" | "deepin" | "antix" => return Some("debian"),
+            "opensuse" | "opensuse-tumbleweed" | "opensuse-leap" | "opensuse-microos" | "suse"
+            | "sles" => return Some("suse"),
+            "fedora" | "rhel" | "centos" | "rocky" | "almalinux" | "alma" | "nobara"
+            | "bazzite" | "ultramarine" | "oracle" | "ol" | "mageia" | "openmandriva" => {
+                return Some("rpm");
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn command_exists(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let full = dir.join(bin);
+                full.is_file()
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn detect_linux_pkg_manager() -> Option<LinuxPkgManager> {
+    let os_rel = std::fs::read_to_string("/etc/os-release")
+        .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+        .unwrap_or_default();
+    let family = parse_os_release_distro_family(&os_rel);
+
+    match family {
+        Some("arch") if command_exists("pacman") => return Some(LinuxPkgManager::Pacman),
+        Some("debian") => {
+            if command_exists("apt-get") {
+                return Some(LinuxPkgManager::Apt);
+            }
+            if command_exists("dpkg") {
+                return Some(LinuxPkgManager::Dpkg);
+            }
+        }
+        Some("suse") => {
+            if command_exists("zypper") {
+                return Some(LinuxPkgManager::Zypper);
+            }
+            if command_exists("rpm") {
+                return Some(LinuxPkgManager::Rpm);
+            }
+        }
+        Some("rpm") => {
+            if command_exists("dnf") {
+                return Some(LinuxPkgManager::Dnf);
+            }
+            if command_exists("rpm") {
+                return Some(LinuxPkgManager::Rpm);
+            }
+        }
+        _ => {}
+    }
+
+    // Fallback: probe available package managers in PATH
+    if command_exists("pacman") {
+        Some(LinuxPkgManager::Pacman)
+    } else if command_exists("apt-get") {
+        Some(LinuxPkgManager::Apt)
+    } else if command_exists("dnf") {
+        Some(LinuxPkgManager::Dnf)
+    } else if command_exists("zypper") {
+        Some(LinuxPkgManager::Zypper)
+    } else if command_exists("dpkg") {
+        Some(LinuxPkgManager::Dpkg)
+    } else if command_exists("rpm") {
+        Some(LinuxPkgManager::Rpm)
+    } else {
+        None
+    }
+}
+
+fn asset_matches_arch(name_low: &str, target_arch: &str) -> bool {
+    let is_arm64 = target_arch == "aarch64" || target_arch == "arm64";
+    if is_arm64 {
+        name_low.contains("aarch64") || name_low.contains("arm64")
+    } else {
+        name_low.contains("x86_64") || name_low.contains("amd64") || name_low.contains("x64")
+    }
+}
+
+fn match_asset_for_kind_and_arch(
     assets: &[serde_json::Value],
     kind: &InstallKind,
+    target_arch: &str,
 ) -> Option<(String, String)> {
     let find_ext = |ext: &str| -> Option<(String, String)> {
         let ext_low = ext.to_lowercase();
+        let mut fallback: Option<(String, String)> = None;
         for a in assets {
             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let url = a
                 .get("browser_download_url")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !url.is_empty() && name.to_lowercase().ends_with(&ext_low) {
-                return Some((name.to_string(), url.to_string()));
+            let name_low = name.to_lowercase();
+            if !url.is_empty() && name_low.ends_with(&ext_low) {
+                if asset_matches_arch(&name_low, target_arch) {
+                    return Some((name.to_string(), url.to_string()));
+                }
+                if fallback.is_none() {
+                    fallback = Some((name.to_string(), url.to_string()));
+                }
             }
         }
-        None
+        fallback
     };
 
     match kind {
@@ -185,9 +361,17 @@ fn match_asset_for_kind(
         InstallKind::WindowsPortableExe { .. } => find_ext(".exe"),
         InstallKind::LinuxAppImage { .. } => find_ext(".appimage"),
         InstallKind::LinuxFlatpak => find_ext(".flatpak"),
+        InstallKind::LinuxPackageManager { pkg_manager, .. } => find_ext(pkg_manager.asset_ext()),
         InstallKind::LinuxSystemPackage => None,
         InstallKind::MacOsAppBundle { .. } | InstallKind::MacOsManual => find_ext(".dmg"),
     }
+}
+
+fn match_asset_for_kind(
+    assets: &[serde_json::Value],
+    kind: &InstallKind,
+) -> Option<(String, String)> {
+    match_asset_for_kind_and_arch(assets, kind, std::env::consts::ARCH)
 }
 
 pub async fn check_latest_release(client: &Client) -> Result<Option<ReleaseCheckResult>> {
@@ -313,6 +497,16 @@ where
     let pid = std::process::id();
 
     match install_kind {
+        InstallKind::LinuxPackageManager {
+            pkg_manager,
+            exe_path,
+        } => {
+            let dest = std::env::temp_dir().join(format!("axylauncher_update_{}", safe_name));
+            download_file_with_progress(client, asset_url, &dest, on_progress).await?;
+            spawn_linux_pkg_updater(pid, &dest, *pkg_manager, exe_path)?;
+            Ok(true)
+        }
+
         InstallKind::LinuxSystemPackage => {
             Err(anyhow!("System package installation must be updated manually"))
         }
@@ -518,6 +712,72 @@ fn spawn_linux_flatpak_updater(pid: u32, bundle_path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn spawn_linux_pkg_updater(
+    pid: u32,
+    pkg_path: &Path,
+    pkg_manager: LinuxPkgManager,
+    exe_path: &Path,
+) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let pkg_q = shell_quote(&pkg_path.to_string_lossy());
+        let exe_q = shell_quote(&exe_path.to_string_lossy());
+        let install_cmd = match pkg_manager {
+            LinuxPkgManager::Pacman => format!("pacman -U --noconfirm {}", pkg_q),
+            LinuxPkgManager::Apt => format!("apt-get install -y {}", pkg_q),
+            LinuxPkgManager::Dnf => format!("dnf install -y {}", pkg_q),
+            LinuxPkgManager::Zypper => {
+                format!("zypper --non-interactive install --allow-unsigned-rpm {}", pkg_q)
+            }
+            LinuxPkgManager::Rpm => format!("rpm -Uvh --replacepkgs {}", pkg_q),
+            LinuxPkgManager::Dpkg => format!("dpkg -i {}", pkg_q),
+        };
+        let install_cmd_q = shell_quote(&install_cmd);
+
+        // Prefer graphical Polkit elevation (`pkexec`), with terminal+sudo fallback if pkexec is unavailable.
+        let script = format!(
+            "sleep 1; kill -TERM {pid} 2>/dev/null || true; sleep 1; \
+             if command -v pkexec >/dev/null 2>&1; then \
+               pkexec sh -c {icmd}; \
+             elif command -v konsole >/dev/null 2>&1; then \
+               konsole -e sudo sh -c {icmd}; \
+             elif command -v gnome-terminal >/dev/null 2>&1; then \
+               gnome-terminal --wait -- sudo sh -c {icmd}; \
+             elif command -v kitty >/dev/null 2>&1; then \
+               kitty sudo sh -c {icmd}; \
+             elif command -v alacritty >/dev/null 2>&1; then \
+               alacritty -e sudo sh -c {icmd}; \
+             elif command -v xterm >/dev/null 2>&1; then \
+               xterm -e sudo sh -c {icmd}; \
+             fi; \
+             rm -f {pkg}; \
+             if [ -x {exe} ]; then nohup {exe} >/dev/null 2>&1 & \
+             elif command -v axylauncher >/dev/null 2>&1; then nohup axylauncher >/dev/null 2>&1 & fi",
+            pid = pid,
+            icmd = install_cmd_q,
+            pkg = pkg_q,
+            exe = exe_q,
+        );
+        std::process::Command::new("sh")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .with_context(|| {
+                format!(
+                    "Failed to spawn Linux {} package updater",
+                    pkg_manager.log_name()
+                )
+            })?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, pkg_path, pkg_manager, exe_path);
+    }
+    Ok(())
+}
+
 fn spawn_macos_dmg_updater(pid: u32, dmg_path: &Path, app_bundle_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -528,7 +788,7 @@ fn spawn_macos_dmg_updater(pid: u32, dmg_path: &Path, app_bundle_path: &Path) ->
              MNT=\"/tmp/axylauncher_dmg_mount_$$\"; mkdir -p \"$MNT\"; \
              hdiutil attach {dmg} -mountpoint \"$MNT\" -nobrowse -quiet && \
              if [ -d \"$MNT/AxyLauncher.app\" ]; then \
-               rm -rf {app} && cp -R \"$MNT/AxyLauncher.app\" {app}; \
+               rm -rf {app} && ditto \"$MNT/AxyLauncher.app\" {app}; \
              fi; \
              hdiutil detach \"$MNT\" -quiet || true; rmdir \"$MNT\" 2>/dev/null || true; \
              rm -f {dmg}; \
@@ -550,4 +810,93 @@ fn spawn_macos_dmg_updater(pid: u32, dmg_path: &Path, app_bundle_path: &Path) ->
         let _ = (pid, dmg_path, app_bundle_path);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_linux_distro_families_from_os_release() {
+        let cachy = "NAME=\"CachyOS Linux\"\nID=cachyos\nID_LIKE=arch\n";
+        assert_eq!(parse_os_release_distro_family(cachy), Some("arch"));
+
+        let mint = "NAME=\"Linux Mint\"\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\n";
+        assert_eq!(parse_os_release_distro_family(mint), Some("debian"));
+
+        let nobara = "NAME=\"Nobara Linux\"\nID=nobara\nID_LIKE=fedora\n";
+        assert_eq!(parse_os_release_distro_family(nobara), Some("rpm"));
+
+        let suse = "NAME=\"openSUSE Tumbleweed\"\nID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n";
+        assert_eq!(parse_os_release_distro_family(suse), Some("suse"));
+
+        let unknown = "NAME=\"CustomOS\"\nID=customos\n";
+        assert_eq!(parse_os_release_distro_family(unknown), None);
+    }
+
+    #[test]
+    fn matches_linux_pkg_and_arch_assets() {
+        let assets = vec![
+            serde_json::json!({
+                "name": "AxyLauncher-0.4.3-linux-x86_64.pacman",
+                "browser_download_url": "https://example.com/x64.pacman"
+            }),
+            serde_json::json!({
+                "name": "AxyLauncher-0.4.3-linux-aarch64.pacman",
+                "browser_download_url": "https://example.com/arm64.pacman"
+            }),
+            serde_json::json!({
+                "name": "AxyLauncher-0.4.3-linux-amd64.deb",
+                "browser_download_url": "https://example.com/amd64.deb"
+            }),
+            serde_json::json!({
+                "name": "AxyLauncher-0.4.3-linux-arm64.deb",
+                "browser_download_url": "https://example.com/arm64.deb"
+            }),
+            serde_json::json!({
+                "name": "AxyLauncher-macos-arm64.dmg",
+                "browser_download_url": "https://example.com/macos-arm64.dmg"
+            }),
+            serde_json::json!({
+                "name": "AxyLauncher-macos-x86_64.dmg",
+                "browser_download_url": "https://example.com/macos-x86_64.dmg"
+            }),
+        ];
+
+        let arch_kind = InstallKind::LinuxPackageManager {
+            pkg_manager: LinuxPkgManager::Pacman,
+            exe_path: PathBuf::from("/usr/bin/axylauncher"),
+        };
+        assert_eq!(
+            match_asset_for_kind_and_arch(&assets, &arch_kind, "x86_64").map(|m| m.0),
+            Some("AxyLauncher-0.4.3-linux-x86_64.pacman".to_string())
+        );
+        assert_eq!(
+            match_asset_for_kind_and_arch(&assets, &arch_kind, "aarch64").map(|m| m.0),
+            Some("AxyLauncher-0.4.3-linux-aarch64.pacman".to_string())
+        );
+
+        let deb_kind = InstallKind::LinuxPackageManager {
+            pkg_manager: LinuxPkgManager::Apt,
+            exe_path: PathBuf::from("/usr/bin/axylauncher"),
+        };
+        assert_eq!(
+            match_asset_for_kind_and_arch(&assets, &deb_kind, "x86_64").map(|m| m.0),
+            Some("AxyLauncher-0.4.3-linux-amd64.deb".to_string())
+        );
+        assert_eq!(
+            match_asset_for_kind_and_arch(&assets, &deb_kind, "aarch64").map(|m| m.0),
+            Some("AxyLauncher-0.4.3-linux-arm64.deb".to_string())
+        );
+
+        let mac_kind = InstallKind::MacOsManual;
+        assert_eq!(
+            match_asset_for_kind_and_arch(&assets, &mac_kind, "aarch64").map(|m| m.0),
+            Some("AxyLauncher-macos-arm64.dmg".to_string())
+        );
+        assert_eq!(
+            match_asset_for_kind_and_arch(&assets, &mac_kind, "x86_64").map(|m| m.0),
+            Some("AxyLauncher-macos-x86_64.dmg".to_string())
+        );
+    }
 }
