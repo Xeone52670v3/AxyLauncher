@@ -3247,7 +3247,7 @@ export component MainWindow inherits Window {
                             }
 
                             Text { text: root.selected-instance-name; color: M3.on-surface; font-size: 16px; font-weight: 800; horizontal-alignment: center; wrap: word-wrap; }
-                            Text { text: root.selected-instance-mc + " • " + root.selected-instance-loader + " " + root.selected-instance-loader-ver; color: M3.on-surface-variant; font-size: 11px; horizontal-alignment: center; }
+                            Text { text: root.selected-instance-mc + " • " + root.selected-instance-loader + ((root.selected-instance-loader-ver != "" && root.selected-instance-loader-ver != root.selected-instance-loader && root.selected-instance-loader != "Vanilla") ? (" " + root.selected-instance-loader-ver) : ""); color: M3.on-surface-variant; font-size: 11px; horizontal-alignment: center; }
                             if root.setting-show-playtime-instances : Text { text: root.selected-instance-playtime == "Готов" ? Tr.t("Готов") : root.selected-instance-playtime; color: M3.success; font-size: 11px; font-weight: 600; horizontal-alignment: center; }
                         }
 
