@@ -2847,7 +2847,7 @@ pub fn export_instance_archive(
     Ok(out_path)
 }
 
-fn add_dir_to_zip(
+pub fn add_dir_to_zip(
     zip: &mut zip::ZipWriter<std::fs::File>,
     root: &Path,
     dir: &Path,
@@ -2867,11 +2867,12 @@ fn add_dir_to_zip(
             add_dir_to_zip(zip, root, &path, prefix, opts)?;
         } else if path.is_file() {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            let zip_name = format!(
-                "{}/{}",
-                prefix,
-                rel.to_string_lossy().replace('\\', "/")
-            );
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let zip_name = if prefix.is_empty() {
+                rel_str
+            } else {
+                format!("{}/{}", prefix, rel_str)
+            };
             zip.start_file(zip_name, opts)?;
             let mut f = std::fs::File::open(&path)?;
             std::io::copy(&mut f, zip)?;

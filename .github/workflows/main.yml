@@ -7,9 +7,9 @@
       workflow_dispatch:
         inputs:
           tag:
-            description: "Release tag (e.g. v0.4.2)"
+            description: "Release tag (e.g. v0.4.3)"
             required: true
-            default: "v0.4.2"
+            default: "v0.4.3"
           create_release:
             description: "Publish artifacts to GitHub Release"
             type: boolean
@@ -246,8 +246,9 @@
             run: |
               chmod +x build_macos.sh
               ./build_macos.sh
+              rm -rf dist/macos/dmg-stage
               mkdir -p out dist/macos/dmg-stage
-              cp -R dist/macos/AxyLauncher.app dist/macos/dmg-stage/
+              ditto dist/macos/AxyLauncher.app dist/macos/dmg-stage/AxyLauncher.app
               ln -s /Applications dist/macos/dmg-stage/Applications
               hdiutil create -volname "AxyLauncher" -srcfolder dist/macos/dmg-stage -ov -format UDZO out/AxyLauncher-macos-arm64.dmg
 
@@ -272,8 +273,9 @@
             run: |
               chmod +x build_macos.sh
               TARGET=x86_64-apple-darwin ./build_macos.sh
+              rm -rf dist/macos/dmg-stage
               mkdir -p out dist/macos/dmg-stage
-              cp -R dist/macos/AxyLauncher.app dist/macos/dmg-stage/
+              ditto dist/macos/AxyLauncher.app dist/macos/dmg-stage/AxyLauncher.app
               ln -s /Applications dist/macos/dmg-stage/Applications
               hdiutil create -volname "AxyLauncher" -srcfolder dist/macos/dmg-stage -ov -format UDZO out/AxyLauncher-macos-x86_64.dmg
 

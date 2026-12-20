@@ -48,12 +48,16 @@ fi
 chmod +x "${OUT_DIR}/axylauncher"
 
 # Package into a native macOS .app bundle as well
+APP_VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+APP_VERSION="${APP_VERSION:-0.4.3}"
+
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
 cp -f "${OUT_DIR}/axylauncher" "${APP_BUNDLE}/Contents/MacOS/axylauncher"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/axylauncher"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
+cat > "${APP_BUNDLE}/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -65,9 +69,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundleIdentifier</key>
     <string>org.axylauncher.AxyLauncher</string>
     <key>CFBundleVersion</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>
@@ -79,6 +83,16 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
 </dict>
 </plist>
 EOF
+
+# Strip any extended attributes and ad-hoc sign the .app bundle (mandatory on Apple Silicon / arm64)
+if command -v xattr >/dev/null 2>&1; then
+    xattr -cr "${APP_BUNDLE}" || true
+fi
+if command -v codesign >/dev/null 2>&1; then
+    echo "==> Подпись .app бандла (ad-hoc codesign)..."
+    codesign --force --deep --sign - "${APP_BUNDLE}"
+    codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+fi
 
 echo "==> Готово! Бинарник и .app бандл для macOS:"
 ls -lh "${OUT_DIR}/axylauncher"
