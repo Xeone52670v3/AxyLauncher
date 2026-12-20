@@ -260,20 +260,13 @@ fn library_ga_key(coord: &str) -> String {
     }
 }
 
-/// Evaluate Mojang/Prism OS rules for current platform (Linux x86_64)
-pub fn check_os_rules(rules: &[OsRule]) -> bool {
+/// Evaluate Mojang/Prism OS rules for a given `(target_os, target_arch)` pair.
+pub fn check_os_rules_for(rules: &[OsRule], target_os: &str, target_arch: &str) -> bool {
     if rules.is_empty() {
         return true;
     }
-    let current_os = if cfg!(target_os = "linux") {
-        "linux"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "osx"
-    } else {
-        "linux"
-    };
+    let is_arm64 = target_arch == "aarch64" || target_arch == "arm64";
+    let is_x64 = target_arch == "x86_64" || target_arch == "amd64";
 
     let mut allowed = false;
     for rule in rules {
@@ -283,12 +276,41 @@ pub fn check_os_rules(rules: &[OsRule]) -> bool {
                 let name_ok = os
                     .name
                     .as_deref()
-                    .map(|n| n == current_os)
+                    .map(|n| {
+                        let n = n.to_ascii_lowercase();
+                        match target_os {
+                            "macos" | "osx" => {
+                                n == "osx"
+                                    || n == "macos"
+                                    || (is_arm64 && (n == "osx-arm64" || n == "macos-arm64"))
+                                    || (is_x64 && (n == "osx-x86_64" || n == "macos-x86_64"))
+                            }
+                            "windows" => {
+                                n == "windows"
+                                    || (is_arm64 && (n == "windows-arm64" || n == "windows-aarch64"))
+                                    || (is_x64 && (n == "windows-x86_64" || n == "windows-64"))
+                            }
+                            _ => {
+                                n == "linux"
+                                    || (is_arm64 && (n == "linux-arm64" || n == "linux-aarch64"))
+                                    || (is_x64 && n == "linux-x86_64")
+                            }
+                        }
+                    })
                     .unwrap_or(true);
                 let arch_ok = os
                     .arch
                     .as_deref()
-                    .map(|a| a == "x86_64" || a == "amd64" || a == "64")
+                    .map(|a| {
+                        let a = a.to_ascii_lowercase();
+                        if is_arm64 {
+                            a == "arm64" || a == "aarch64" || a == "aarch_64"
+                        } else if is_x64 {
+                            a == "x86_64" || a == "amd64" || a == "64"
+                        } else {
+                            a == target_arch
+                        }
+                    })
                     .unwrap_or(true);
                 name_ok && arch_ok
             }
@@ -298,6 +320,11 @@ pub fn check_os_rules(rules: &[OsRule]) -> bool {
         }
     }
     allowed
+}
+
+/// Evaluate Mojang/Prism OS rules for the current build platform.
+pub fn check_os_rules(rules: &[OsRule]) -> bool {
+    check_os_rules_for(rules, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Verify SHA-1 of an existing file
@@ -442,7 +469,11 @@ fn process_library(
         && (lname.contains("x86_64")
             || lname.contains("arm32")
             || lname.contains("riscv64")
-            || lname.ends_with("-x86"))
+            || lname.ends_with("-x86")
+            || lname.ends_with(":natives-macos")
+            || lname.ends_with(":natives-osx")
+            || lname.ends_with(":natives-linux")
+            || lname.ends_with(":natives-windows"))
     {
         return;
     }
@@ -494,9 +525,27 @@ fn process_library(
         }
 
         let native_key_opt = if cfg!(target_os = "windows") {
-            lib.natives.get("windows")
+            if cfg!(target_arch = "aarch64") {
+                lib.natives
+                    .get("windows-arm64")
+                    .or_else(|| lib.natives.get("windows"))
+            } else {
+                lib.natives.get("windows")
+            }
         } else if cfg!(target_os = "macos") {
-            lib.natives.get("osx").or_else(|| lib.natives.get("macos"))
+            if cfg!(target_arch = "aarch64") {
+                lib.natives
+                    .get("osx-arm64")
+                    .or_else(|| lib.natives.get("macos-arm64"))
+                    .or_else(|| lib.natives.get("osx"))
+                    .or_else(|| lib.natives.get("macos"))
+            } else {
+                lib.natives.get("osx").or_else(|| lib.natives.get("macos"))
+            }
+        } else if cfg!(target_arch = "aarch64") {
+            lib.natives
+                .get("linux-arm64")
+                .or_else(|| lib.natives.get("linux"))
         } else {
             lib.natives.get("linux")
         };
@@ -1706,6 +1755,7 @@ where
         let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let http = meta.http().clone();
         let concurrency = config.download_concurrency.clamp(4, 32);
+        let max_retries = config.download_retry_limit.clamp(1, 5);
 
         let results: Vec<Result<()>> = stream::iter(pending_tasks)
             .map(|task| {
@@ -1717,14 +1767,64 @@ where
                     if let Some(parent) = task.dest.parent() {
                         tokio::fs::create_dir_all(parent).await?;
                     }
-                    let resp = http
-                        .get(&task.url)
-                        .send()
-                        .await
-                        .with_context(|| format!("Ошибка загрузки {}", task.url))?
-                        .error_for_status()?;
-                    let bytes = resp.bytes().await?;
-                    tokio::fs::write(&task.dest, &bytes).await?;
+                    let part_path = task.dest.with_extension(format!(
+                        "{}.part",
+                        task.dest
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("tmp")
+                    ));
+
+                    let mut last_err: Option<anyhow::Error> = None;
+                    for attempt in 1..=max_retries {
+                        let res: Result<()> = async {
+                            let resp = http
+                                .get(&task.url)
+                                .send()
+                                .await
+                                .with_context(|| format!("Ошибка загрузки {}", task.url))?
+                                .error_for_status()?;
+                            let bytes = resp.bytes().await?;
+                            tokio::fs::write(&part_path, &bytes).await?;
+
+                            if let Some(expected) = task.expected_sha1.as_deref() {
+                                if !verify_file_sha1(&part_path, Some(expected)) {
+                                    let _ = tokio::fs::remove_file(&part_path).await;
+                                    anyhow::bail!(
+                                        "SHA-1 mismatch for {} (expected {})",
+                                        task.url,
+                                        expected
+                                    );
+                                }
+                            }
+
+                            tokio::fs::rename(&part_path, &task.dest).await?;
+                            Ok(())
+                        }
+                        .await;
+
+                        match res {
+                            Ok(()) => {
+                                last_err = None;
+                                break;
+                            }
+                            Err(e) => {
+                                let _ = tokio::fs::remove_file(&part_path).await;
+                                last_err = Some(e);
+                                if attempt < max_retries {
+                                    let backoff_ms = 300u64 * (1u64 << (attempt - 1));
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        backoff_ms,
+                                    ))
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(err) = last_err {
+                        return Err(err);
+                    }
 
                     if let Some(nat_dir) = &task.extract_natives_to {
                         if let Err(e) = extract_native_jar(&task.dest, nat_dir) {
@@ -1991,6 +2091,10 @@ where
     };
 
     let mut jvm_args: Vec<String> = Vec::new();
+    // On macOS, Cocoa / GLFW / SDL3 require the JVM main thread to run on thread 0.
+    if cfg!(target_os = "macos") {
+        jvm_args.push("-XstartOnFirstThread".to_string());
+    }
     jvm_args.push(format!("-Xms{}M", min_mem));
     jvm_args.push(format!("-Xmx{}M", max_mem));
 
@@ -2004,6 +2108,9 @@ where
         &config.jvm_args
     };
     for arg in user_jvm_str.split_whitespace() {
+        if arg == "-XstartOnFirstThread" && jvm_args.iter().any(|a| a == "-XstartOnFirstThread") {
+            continue;
+        }
         jvm_args.push(arg.to_string());
     }
 
@@ -2018,9 +2125,15 @@ where
         natives_dir.display()
     ));
     jvm_args.push("-Dminecraft.launcher.brand=AxyLauncher".to_string());
-    jvm_args.push("-Dminecraft.launcher.version=0.1.0".to_string());
+    jvm_args.push(format!(
+        "-Dminecraft.launcher.version={}",
+        env!("CARGO_PKG_VERSION")
+    ));
 
     for arg in extra_jvm_args {
+        if arg == "-XstartOnFirstThread" && jvm_args.iter().any(|a| a == "-XstartOnFirstThread") {
+            continue;
+        }
         jvm_args.push(arg);
     }
 
@@ -2622,61 +2735,7 @@ fn probe_java_version_and_arch(java_bin: &Path) -> (String, String) {
 
 /// Inspect the tail of a game log and return a localized i18n key describing the most likely crash cause.
 pub fn analyze_crash_logs(lines: &[String]) -> Option<&'static str> {
-    let start = lines.len().saturating_sub(250);
-    let tail = &lines[start..];
-    for line in tail.iter().rev() {
-        let low = line.to_lowercase();
-        if low.contains("outofmemoryerror")
-            || low.contains("insufficient memory for the java runtime")
-        {
-            return Some(
-                "Нехватка оперативной памяти (OutOfMemoryError). Увеличьте максимум RAM в настройках сборки.",
-            );
-        }
-        if low.contains("unsupportedclassversionerror")
-            || low.contains("compiled by a more recent version of the java runtime")
-        {
-            return Some(
-                "Несовместимая версия Java (UnsupportedClassVersionError). Выберите подходящую Java в настройках.",
-            );
-        }
-        if low.contains("modresolutionexception")
-            || low.contains("missing or unsupported mandatory dependencies")
-            || low.contains("missingmodexception")
-            || (low.contains("requires any version of") && low.contains("missing"))
-        {
-            return Some(
-                "Отсутствует обязательная зависимость мода. Проверьте список модов и установите недостающую библиотеку.",
-            );
-        }
-        if low.contains("mixinapplyerror")
-            || low.contains("mixintransformererror")
-            || low.contains("invalidmixinexception")
-            || low.contains("incompatible mods found")
-        {
-            return Some(
-                "Конфликт модов или Mixin. Попробуйте отключить недавно добавленные моды.",
-            );
-        }
-        if low.contains("glfw error")
-            || low.contains("pixel format not accelerated")
-            || low.contains("glxbadfbconfig")
-            || low.contains("failed to create window")
-        {
-            return Some(
-                "Ошибка графического драйвера (OpenGL/GLFW). Обновите драйверы видеокарты или попробуйте переключить GPU/Zink.",
-            );
-        }
-        if low.contains("invalidsessionexception")
-            || low.contains("failed to verify username")
-            || low.contains("authenticationexception")
-        {
-            return Some(
-                "Не удалось подключиться или проверить сессию аккаунта. Проверьте аккаунт и подключение к сети.",
-            );
-        }
-    }
-    None
+    crate::crash_analyzer::analyze_crash(lines).map(|r| r.summary_key)
 }
 
 /// Scan managed launcher Java installations and system JVM directories (like FreesmLauncher Java -> Installations)
@@ -2749,4 +2808,44 @@ pub fn scan_java_installations(java_dir: &Path) -> Vec<JavaInstallationInfo> {
 
     found.sort_by(|a, b| a.version.cmp(&b.version));
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_rules_match_macos_arm64_and_x86_64_correctly() {
+        let arm_rule = vec![OsRule {
+            action: "allow".to_string(),
+            os: Some(OsTarget {
+                name: Some("osx-arm64".to_string()),
+                arch: None,
+            }),
+        }];
+        assert!(check_os_rules_for(&arm_rule, "macos", "aarch64"));
+        assert!(!check_os_rules_for(&arm_rule, "macos", "x86_64"));
+        assert!(!check_os_rules_for(&arm_rule, "linux", "aarch64"));
+
+        let arch_rule = vec![OsRule {
+            action: "allow".to_string(),
+            os: Some(OsTarget {
+                name: Some("osx".to_string()),
+                arch: Some("arm64".to_string()),
+            }),
+        }];
+        assert!(check_os_rules_for(&arch_rule, "macos", "aarch64"));
+        assert!(!check_os_rules_for(&arch_rule, "macos", "x86_64"));
+
+        let generic_osx = vec![OsRule {
+            action: "allow".to_string(),
+            os: Some(OsTarget {
+                name: Some("osx".to_string()),
+                arch: None,
+            }),
+        }];
+        assert!(check_os_rules_for(&generic_osx, "macos", "aarch64"));
+        assert!(check_os_rules_for(&generic_osx, "macos", "x86_64"));
+        assert!(!check_os_rules_for(&generic_osx, "linux", "x86_64"));
+    }
 }

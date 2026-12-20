@@ -393,6 +393,22 @@ export struct UiSimpleEntry {
     enabled: bool,
 }
 
+export struct UiWorldEntry {
+    folder: string,
+    name: string,
+    detail: string,
+    backups: int,
+    has_icon: bool,
+    icon: image,
+}
+
+export struct UiServerEntry {
+    name: string,
+    ip: string,
+    has_icon: bool,
+    icon: image,
+}
+
 export struct UiInstanceComponent {
     uid: string,
     name: string,
@@ -2132,7 +2148,10 @@ export component MainWindow inherits Window {
     in-out property <[UiSimpleEntry]> resource-packs: [];
     in-out property <[UiSimpleEntry]> shader-packs: [];
     in-out property <[UiSimpleEntry]> data-packs: [];
-    in-out property <[UiSimpleEntry]> worlds-list: [];
+    in-out property <[UiWorldEntry]> worlds-list: [];
+    in-out property <[UiServerEntry]> servers-list: [];
+    in-out property <string> new-server-name: "";
+    in-out property <string> new-server-ip: "";
     in-out property <[UiSimpleEntry]> screenshots-list: [];
 
     in-out property <bool> show-mod-downloader: false;
@@ -2200,7 +2219,7 @@ export component MainWindow inherits Window {
 
     // === ALL FREESMLAUNCHER GLOBAL SETTINGS (EXACT 8 SIDEBAR PAGES + SUBTABS) ===
     in-out property <int> settings-subtab: 0; // 0=Лаунчер, 1=Minecraft, 2=Java, 3=Язык, 4=Прокси, 5=Внешние инструменты, 6=API, 7=О программе
-    in-out property <string> app-version: "0.4.2";
+    in-out property <string> app-version: "0.4.3";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
     in-out property <bool> show-instance-context-menu: false;
@@ -2406,6 +2425,10 @@ export component MainWindow inherits Window {
     in-out property <float> launch-progress: 0.0;
     in-out property <string> status-text: "Готов";
     in-out property <string> console-log: "[AxyLauncher] Launcher started.\n";
+    in-out property <bool> crash-banner-visible: false;
+    in-out property <string> crash-banner-summary: "";
+    in-out property <string> crash-banner-detail: "";
+    in-out property <string> crash-banner-action-label: "";
     in-out property <int> console-filter-idx: 0;
 
     // Callbacks
@@ -2512,6 +2535,15 @@ export component MainWindow inherits Window {
     callback save-settings(int, bool);
     callback set-console-filter(int);
     callback upload-console-log();
+    callback apply-crash-fix();
+    callback dismiss-crash-banner();
+    callback backup-world(string);
+    callback restore-world-backup(string);
+    callback open-world-datapacks(string);
+    callback play-world(string);
+    callback add-server-entry(string, string);
+    callback delete-server-entry(int);
+    callback join-server-entry(string);
     callback clear-console();
 
     // Catalog Filters (Prism / FreesmLauncher 1:1 dynamic per-provider & per-kind)
@@ -3440,6 +3472,7 @@ export component MainWindow inherits Window {
                                         root.edit-subtab == 4 ? ed-btn-4.y :
                                         root.edit-subtab == 5 ? ed-btn-5.y :
                                         root.edit-subtab == 6 ? ed-btn-6.y :
+                                        root.edit-subtab == 11 ? ed-btn-11.y :
                                         root.edit-subtab == 7 ? ed-btn-7.y :
                                         root.edit-subtab == 8 ? ed-btn-8.y :
                                         root.edit-subtab == 9 ? ed-btn-9.y :
@@ -3466,6 +3499,7 @@ export component MainWindow inherits Window {
                                     ed-btn-4 := M3ToolbarButton { managed-pill: true; text: Tr.t("Шейдеры (") + root.shader-packs.length + ")"; svg-path: "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zM12 6c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6z"; active: root.edit-subtab == 4; clicked => { root.edit-subtab = 4; } }
                                     ed-btn-5 := M3ToolbarButton { managed-pill: true; text: Tr.t("Датапаки (") + root.data-packs.length + ")"; svg-path: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-4H6v-2h12v2z"; active: root.edit-subtab == 5; clicked => { root.edit-subtab = 5; } }
                                     ed-btn-6 := M3ToolbarButton { managed-pill: true; text: Tr.t("Миры (") + root.worlds-list.length + ")"; svg-path: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93z"; active: root.edit-subtab == 6; clicked => { root.edit-subtab = 6; } }
+                                    ed-btn-11 := M3ToolbarButton { managed-pill: true; text: Tr.t("Серверы (") + root.servers-list.length + ")"; svg-path: "M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z"; active: root.edit-subtab == 11; clicked => { root.edit-subtab = 11; } }
                                     ed-btn-7 := M3ToolbarButton { managed-pill: true; text: Tr.t("Скриншоты (") + root.screenshots-list.length + ")"; svg-path: "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"; active: root.edit-subtab == 7; clicked => { root.edit-subtab = 7; } }
                                     ed-btn-8 := M3ToolbarButton { managed-pill: true; text: Tr.t("Заметки"); svg-path: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25z"; active: root.edit-subtab == 8; clicked => { root.edit-subtab = 8; } }
                                     ed-btn-9 := M3ToolbarButton { managed-pill: true; text: Tr.t("Настройки"); svg-path: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"; active: root.edit-subtab == 9; clicked => { root.edit-subtab = 9; } }
@@ -3537,6 +3571,53 @@ export component MainWindow inherits Window {
                                 }
                                 M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Загрузить (") + root.setting-paste-type + ")"; clicked => { root.upload-console-log(); } }
                                 M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Очистить"); clicked => { root.clear-instance-console(); } }
+                            }
+                        }
+                        if root.crash-banner-visible : Rectangle {
+                            height: 62px;
+                            border-radius: 14px;
+                            background: M3.error-container;
+                            border-width: 1px;
+                            border-color: M3.error;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.crash-banner-summary;
+                                        color: M3.error;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        overflow: elide;
+                                    }
+                                    if root.crash-banner-detail != "" : Text {
+                                        text: root.crash-banner-detail;
+                                        color: M3.error;
+                                        font-size: 11px;
+                                        opacity: 0.85;
+                                        overflow: elide;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: center;
+                                    if root.crash-banner-action-label != "" : M3PrimaryButton {
+                                        y: (parent.height - self.height) / 2;
+                                        btn-height: 32px;
+                                        text: root.crash-banner-action-label;
+                                        clicked => { root.apply-crash-fix(); }
+                                    }
+                                    M3Chip {
+                                        y: (parent.height - self.height) / 2;
+                                        text: "✕";
+                                        clicked => { root.dismiss-crash-banner(); }
+                                    }
+                                }
                             }
                         }
                         Rectangle {
@@ -4322,19 +4403,57 @@ export component MainWindow inherits Window {
                                 height: 100%;
                                 content-spacing: 8px;
                                 for w in root.worlds-list : Rectangle {
-                                    height: 52px;
+                                    height: 64px;
                                     border-radius: 14px;
                                     background: M3.surface-low;
                                     HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
                                         alignment: space-between;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Text { text: w.name; color: M3.on-surface; font-size: 13px; font-weight: 700; }
-                                            Text { text: w.detail; color: M3.on-surface-variant; font-size: 11px; }
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 10px;
+                                            alignment: start;
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 44px;
+                                                height: 44px;
+                                                border-radius: 10px;
+                                                background: M3.surface-high;
+                                                clip: true;
+                                                if w.has_icon : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: w.icon;
+                                                    image-fit: cover;
+                                                }
+                                                if !w.has_icon : Text {
+                                                    text: "W";
+                                                    color: M3.on-surface-variant;
+                                                    font-size: 16px;
+                                                    font-weight: 800;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                Text { text: w.name; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; }
+                                                Text { text: w.detail; color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                                            }
                                         }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("saves", w.name); } }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: center;
+                                            M3PrimaryButton { y: (parent.height - self.height) / 2; btn-height: 30px; text: Tr.t("Играть"); clicked => { root.play-world(w.folder); } }
+                                            M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Бэкап"); clicked => { root.backup-world(w.folder); } }
+                                            if w.backups > 0 : M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Восстановить"); clicked => { root.restore-world-backup(w.folder); } }
+                                            M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Датапаки"); clicked => { root.open-world-datapacks(w.folder); } }
+                                            M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("saves", w.folder); } }
+                                        }
                                     }
                                 }
                             }
@@ -4365,6 +4484,102 @@ export component MainWindow inherits Window {
                                 search(p, q) => { root.search-asset("world", p, q); }
                                 install(id, t, prov) => { root.install-asset("world", id, t, prov); }
                                 open-versions(id, t, prov) => { root.open-asset-versions("world", id, t, prov); }
+                            }
+                        }
+                    }
+
+                    // EDIT 11: SERVERS (servers.dat NBT)
+                    if root.edit-subtab == 11 : VerticalLayout {
+                        width: 100%;
+                        height: 100%;
+                        padding: 20px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: Tr.t("Серверы (") + root.servers-list.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            M3TextField {
+                                horizontal-stretch: 1;
+                                text <=> root.new-server-name;
+                                placeholder: Tr.t("Название сервера");
+                            }
+                            M3TextField {
+                                horizontal-stretch: 1;
+                                text <=> root.new-server-ip;
+                                placeholder: Tr.t("Адрес (например, play.example.com)");
+                            }
+                            M3PrimaryButton {
+                                btn-height: 40px;
+                                text: Tr.t("Добавить");
+                                clicked => {
+                                    if root.new-server-ip != "" {
+                                        root.add-server-entry(root.new-server-name, root.new-server-ip);
+                                        root.new-server-name = "";
+                                        root.new-server-ip = "";
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: transparent;
+                            M3ScrollView {
+                                width: 100%;
+                                height: 100%;
+                                content-spacing: 8px;
+                                for srv[idx] in root.servers-list : Rectangle {
+                                    height: 60px;
+                                    border-radius: 14px;
+                                    background: M3.surface-low;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
+                                        alignment: space-between;
+                                        HorizontalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 10px;
+                                            alignment: start;
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 40px;
+                                                height: 40px;
+                                                border-radius: 10px;
+                                                background: M3.surface-high;
+                                                clip: true;
+                                                if srv.has_icon : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: srv.icon;
+                                                    image-fit: cover;
+                                                }
+                                                if !srv.has_icon : Text {
+                                                    text: "S";
+                                                    color: M3.on-surface-variant;
+                                                    font-size: 15px;
+                                                    font-weight: 800;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                Text { text: srv.name; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; }
+                                                Text { text: srv.ip; color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: center;
+                                            M3PrimaryButton { y: (parent.height - self.height) / 2; btn-height: 30px; text: Tr.t("Подключиться"); clicked => { root.join-server-entry(srv.ip); } }
+                                            M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-server-entry(idx); } }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -7451,6 +7666,53 @@ export component MainWindow inherits Window {
                             M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Загрузить (") + root.setting-paste-type + ")"; clicked => { root.upload-console-log(); } }
                             if root.is-game-running : M3PrimaryButton { y: (parent.height - self.height) / 2; btn-height: 34px; danger: true; text: Tr.t("Убить"); clicked => { root.kill-running-instance(); } }
                             M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Очистить"); clicked => { root.clear-console(); } }
+                        }
+                    }
+                    if root.crash-banner-visible : Rectangle {
+                        height: 62px;
+                        border-radius: 14px;
+                        background: M3.error-container;
+                        border-width: 1px;
+                        border-color: M3.error;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: root.crash-banner-summary;
+                                    color: M3.error;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                if root.crash-banner-detail != "" : Text {
+                                    text: root.crash-banner-detail;
+                                    color: M3.error;
+                                    font-size: 11px;
+                                    opacity: 0.85;
+                                    overflow: elide;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: center;
+                                if root.crash-banner-action-label != "" : M3PrimaryButton {
+                                    y: (parent.height - self.height) / 2;
+                                    btn-height: 32px;
+                                    text: root.crash-banner-action-label;
+                                    clicked => { root.apply-crash-fix(); }
+                                }
+                                M3Chip {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "✕";
+                                    clicked => { root.dismiss-crash-banner(); }
+                                }
+                            }
                         }
                     }
                     Rectangle {

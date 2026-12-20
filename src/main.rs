@@ -2,19 +2,37 @@
 
 mod auth;
 mod cats;
+mod config_store;
+mod crash_analyzer;
 mod discord;
+mod fs_dialogs;
 mod i18n;
 mod icon;
 mod instance_icons;
 mod launcher;
+mod log_buffer;
+mod log_sanitizer;
 mod meta;
 mod models;
+mod nbt;
+mod single_instance;
 mod skins;
 mod theme_reveal;
 mod titlebar;
 mod tray;
 mod ui_icons;
 mod updater;
+mod worlds;
+
+use crate::config_store::{get_config_dir, get_data_dir, load_config, save_config};
+use crate::fs_dialogs::{
+    detect_system_fonts, load_slint_image_any, pick_native_directory, pick_native_file,
+};
+use crate::log_buffer::{
+    render_filtered_log, sync_log_limits_from_cfg, INST_LOG_UI_FLUSH_PENDING, LOG_MAX_LINES,
+    LOG_STOP_ON_OVERFLOW, LOG_UI_FLUSH_PENDING,
+};
+use crate::single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
 
 use crate::auth::{
     authenticate_yggdrasil, create_offline_account, fetch_patcher_versions,
@@ -41,7 +59,6 @@ use crate::instance_icons::{
 };
 use crate::tray::TrayController;
 use anyhow::Result;
-use directories::ProjectDirs;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -50,412 +67,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 slint::include_modules!();
 
-#[cfg(windows)]
-mod win_dialogs {
-    use std::ffi::{c_void, OsString};
-    use std::os::windows::ffi::OsStringExt;
-    use std::ptr;
+// Native file dialogs, image loader, and font detection moved to `src/fs_dialogs.rs`.
 
-    type Hwnd = *mut c_void;
-    type Hinstance = *mut c_void;
-    type Bool = i32;
-    type Dword = u32;
-    type Uint = u32;
+// Config persistence moved to `src/config_store.rs`.
 
-    const OFN_PATHMUSTEXIST: Dword = 0x0000_0800;
-    const OFN_FILEMUSTEXIST: Dword = 0x0000_1000;
-    const OFN_NOCHANGEDIR: Dword = 0x0000_0008;
-    const OFN_EXPLORER: Dword = 0x0008_0000;
-
-    const BIF_RETURNONLYFSDIRS: Uint = 0x0000_0001;
-    const BIF_NEWDIALOGSTYLE: Uint = 0x0000_0040;
-    const BIF_EDITBOX: Uint = 0x0000_0010;
-    const COINIT_APARTMENTTHREADED: Dword = 0x2;
-
-    #[repr(C)]
-    struct OpenFileNameW {
-        l_struct_size: Dword,
-        hwnd_owner: Hwnd,
-        h_instance: Hinstance,
-        lpstr_filter: *const u16,
-        lpstr_custom_filter: *mut u16,
-        n_max_cust_filter: Dword,
-        n_filter_index: Dword,
-        lpstr_file: *mut u16,
-        n_max_file: Dword,
-        lpstr_file_title: *mut u16,
-        n_max_file_title: Dword,
-        lpstr_initial_dir: *const u16,
-        lpstr_title: *const u16,
-        flags: Dword,
-        n_file_offset: u16,
-        n_file_extension: u16,
-        lpstr_def_ext: *const u16,
-        l_cust_data: isize,
-        lpfn_hook: *const c_void,
-        lp_template_name: *const u16,
-        pv_reserved: *mut c_void,
-        dw_reserved: Dword,
-        flags_ex: Dword,
-    }
-
-    #[repr(C)]
-    struct BrowseInfoW {
-        hwnd_owner: Hwnd,
-        pidl_root: *const c_void,
-        psz_display_name: *mut u16,
-        lpsz_title: *const u16,
-        ul_flags: Uint,
-        lpfn: *const c_void,
-        l_param: isize,
-        i_image: i32,
-    }
-
-    #[link(name = "comdlg32")]
-    extern "system" {
-        fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> Bool;
-    }
-
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut c_void;
-        fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> Bool;
-    }
-
-    #[link(name = "ole32")]
-    extern "system" {
-        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: Dword) -> i32;
-        fn CoUninitialize();
-        fn CoTaskMemFree(pv: *mut c_void);
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetForegroundWindow() -> Hwnd;
-    }
-
-    fn to_wide_null(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    pub fn open_file(title: &str, filter_pairs: &[(&str, &str)]) -> Option<String> {
-        let mut filter_wide: Vec<u16> = Vec::new();
-        for (desc, pat) in filter_pairs {
-            filter_wide.extend(desc.encode_utf16());
-            filter_wide.push(0);
-            filter_wide.extend(pat.encode_utf16());
-            filter_wide.push(0);
-        }
-        filter_wide.push(0);
-
-        let title_wide = to_wide_null(title);
-        let mut file_buf = vec![0u16; 32_768];
-
-        unsafe {
-            let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
-            let mut ofn: OpenFileNameW = std::mem::zeroed();
-            ofn.l_struct_size = std::mem::size_of::<OpenFileNameW>() as Dword;
-            ofn.hwnd_owner = GetForegroundWindow();
-            ofn.lpstr_filter = filter_wide.as_ptr();
-            ofn.n_filter_index = 1;
-            ofn.lpstr_file = file_buf.as_mut_ptr();
-            ofn.n_max_file = file_buf.len() as Dword;
-            ofn.lpstr_title = title_wide.as_ptr();
-            ofn.flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-
-            let ok = GetOpenFileNameW(&mut ofn) != 0;
-            if hr >= 0 {
-                CoUninitialize();
-            }
-            if !ok {
-                return None;
-            }
-        }
-
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
-        if len == 0 {
-            return None;
-        }
-        let path = OsString::from_wide(&file_buf[..len]).to_string_lossy().to_string();
-        if path.trim().is_empty() {
-            None
-        } else {
-            Some(path)
-        }
-    }
-
-    pub fn open_directory(title: &str) -> Option<String> {
-        let title_wide = to_wide_null(title);
-        let mut display_buf = vec![0u16; 1024];
-        let mut path_buf = vec![0u16; 32_768];
-
-        unsafe {
-            let hr = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
-            let mut bi: BrowseInfoW = std::mem::zeroed();
-            bi.hwnd_owner = GetForegroundWindow();
-            bi.psz_display_name = display_buf.as_mut_ptr();
-            bi.lpsz_title = title_wide.as_ptr();
-            bi.ul_flags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-
-            let pidl = SHBrowseForFolderW(&mut bi);
-            let mut result = None;
-            if !pidl.is_null() {
-                if SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) != 0 {
-                    let len = path_buf.iter().position(|&c| c == 0).unwrap_or(0);
-                    if len > 0 {
-                        let s = OsString::from_wide(&path_buf[..len])
-                            .to_string_lossy()
-                            .to_string();
-                        if !s.trim().is_empty() {
-                            result = Some(s);
-                        }
-                    }
-                }
-                CoTaskMemFree(pidl);
-            }
-            if hr >= 0 {
-                CoUninitialize();
-            }
-            result
-        }
-    }
-}
-
-fn load_slint_image_any(path: &std::path::Path) -> Option<slint::Image> {
-    if let Ok(img) = slint::Image::load_from_path(path) {
-        return Some(img);
-    }
-    let dyn_img = image::open(path).ok()?;
-    let rgba = dyn_img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    let mut pixel_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
-    pixel_buf.make_mut_bytes().copy_from_slice(rgba.as_raw());
-    Some(slint::Image::from_rgba8(pixel_buf))
-}
-
-fn pick_native_directory(title: &str) -> Option<String> {
-    #[cfg(target_os = "windows")]
-    {
-        return win_dialogs::open_directory(title);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let script = format!(
-            "POSIX path of (choose folder with prompt \"{}\")",
-            title.replace('"', "")
-        );
-        return std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        std::process::Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--directory",
-                &format!("--title={}", title),
-            ])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .or_else(|| {
-                std::process::Command::new("kdialog")
-                    .args(["--getexistingdirectory", "."])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-            })
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-    }
-}
-
-fn pick_native_file(title: &str, png_only: bool) -> Option<String> {
-    #[cfg(target_os = "windows")]
-    {
-        let filters: &[(&str, &str)] = if png_only {
-            &[("PNG Images (*.png)", "*.png"), ("All Files (*.*)", "*.*")]
-        } else {
-            &[
-                ("All Files (*.*)", "*.*"),
-                (
-                    "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)",
-                    "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif",
-                ),
-            ]
-        };
-        return win_dialogs::open_file(title, filters);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let script = format!(
-            "POSIX path of (choose file with prompt \"{}\")",
-            title.replace('"', "")
-        );
-        return std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let mut z_args = vec![
-            "--file-selection".to_string(),
-            format!("--title={}", title),
-        ];
-        if png_only {
-            z_args.push("--file-filter=PNG (*.png) | *.png".to_string());
-        }
-        std::process::Command::new("zenity")
-            .args(&z_args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .or_else(|| {
-                let mut k_args = vec!["--getopenfilename", "."];
-                if png_only {
-                    k_args.push("*.png | PNG Skins");
-                }
-                std::process::Command::new("kdialog")
-                    .args(&k_args)
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-            })
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-    }
-}
-
-fn get_config_dir() -> PathBuf {
-    if let Some(proj) = ProjectDirs::from("org", "AxyLauncher", "AxyLauncher") {
-        proj.config_dir().to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(".axylauncher")
-    }
-}
-
-fn get_data_dir() -> PathBuf {
-    if let Some(proj) = ProjectDirs::from("org", "AxyLauncher", "AxyLauncher") {
-        proj.data_dir().to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(".axylauncher")
-    }
-}
-
-fn save_config_to(config_dir: &std::path::Path, cfg: &LauncherConfig) {
-    let _ = std::fs::create_dir_all(config_dir);
-    let cfg_path = config_dir.join("launcher_config.json");
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(cfg_path, json);
-    }
-}
-
-fn load_config(data_dir: &PathBuf) -> LauncherConfig {
-    let config_dir = get_config_dir();
-    let cfg_path = config_dir.join("launcher_config.json");
-    if let Ok(content) = std::fs::read_to_string(&cfg_path) {
-        if let Ok(mut cfg) = serde_json::from_str::<LauncherConfig>(&content) {
-            if cfg.meta_url.trim().is_empty() || cfg.meta_url.contains("prismlauncher") {
-                cfg.meta_url = DEFAULT_FREESM_META_URL.to_string();
-            }
-            return cfg;
-        }
-    }
-    // Migrate from ~/.local/share/axylauncher/launcher_config.json to ~/.config/axylauncher/
-    let old_data_cfg = data_dir.join("launcher_config.json");
-    if old_data_cfg != cfg_path {
-        if let Ok(content) = std::fs::read_to_string(&old_data_cfg) {
-            if let Ok(cfg) = serde_json::from_str::<LauncherConfig>(&content) {
-                save_config_to(&config_dir, &cfg);
-                return cfg;
-            }
-        }
-    }
-    // Migrate from legacy MineLauncher config/data directories
-    if let Some(legacy_proj) = ProjectDirs::from("org", "MineLauncher", "MineLauncher") {
-        for legacy_cfg in [
-            legacy_proj.config_dir().join("launcher_config.json"),
-            legacy_proj.data_dir().join("launcher_config.json"),
-        ] {
-            if let Ok(content) = std::fs::read_to_string(&legacy_cfg) {
-                if let Ok(mut cfg) = serde_json::from_str::<LauncherConfig>(&content) {
-                    if cfg.data_root_dir.trim().is_empty()
-                        && legacy_proj.data_dir().join("instances").is_dir()
-                    {
-                        cfg.data_root_dir = legacy_proj.data_dir().to_string_lossy().to_string();
-                    }
-                    save_config_to(&config_dir, &cfg);
-                    return cfg;
-                }
-            }
-        }
-    }
-    let mut def = LauncherConfig::default();
-    if let Some(java) = detect_system_javas().into_iter().next() {
-        def.java_path = java;
-    }
-    def
-}
-
-fn save_config(_data_dir: &PathBuf, cfg: &LauncherConfig) {
-    save_config_to(&get_config_dir(), cfg);
-}
-
-fn render_filtered_log(lines: &[String], filter_idx: i32) -> String {
-    let filtered: Vec<&str> = lines
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|line| match filter_idx {
-            1 => {
-                let l = line.to_lowercase();
-                l.contains("error")
-                    || l.contains("ошибка")
-                    || l.contains("exception")
-                    || l.contains("fatal")
-                    || l.contains("[stderr]")
-            }
-            2 => {
-                let l = line.to_lowercase();
-                l.contains("warn") || l.contains("предупреждение") || l.contains("внимание")
-            }
-            _ => true,
-        })
-        .collect();
-    if filtered.is_empty() {
-        "Нет записей для выбранного фильтра.\n".to_string()
-    } else {
-        let mut out = filtered.join("\n");
-        out.push('\n');
-        out
-    }
-}
-
-static LOG_MAX_LINES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2000);
-static LOG_STOP_ON_OVERFLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn sync_log_limits_from_cfg(cfg: &LauncherConfig) {
-    use std::sync::atomic::Ordering;
-    LOG_MAX_LINES.store(cfg.log_history_limit.clamp(100, 100_000), Ordering::Relaxed);
-    LOG_STOP_ON_OVERFLOW.store(cfg.stop_logging_on_overflow, Ordering::Relaxed);
-}
-
-static LOG_UI_FLUSH_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static INST_LOG_UI_FLUSH_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+// Log filtering and limit atomics moved to `src/log_buffer.rs`.
 
 fn append_log_to_ui(
     weak: &slint::Weak<MainWindow>,
@@ -1452,153 +1068,7 @@ fn sync_custom_bg_images(ui: &MainWindow, cfg: &LauncherConfig) {
     }
 }
 
-#[cfg(windows)]
-fn detect_windows_system_fonts() -> Vec<String> {
-    use std::collections::BTreeSet;
-    use std::ffi::c_void;
-
-    const DEFAULT_CHARSET: u8 = 1;
-
-    #[repr(C)]
-    struct LogFontW {
-        lf_height: i32,
-        lf_width: i32,
-        lf_escapement: i32,
-        lf_orientation: i32,
-        lf_weight: i32,
-        lf_italic: u8,
-        lf_underline: u8,
-        lf_strike_out: u8,
-        lf_char_set: u8,
-        lf_out_precision: u8,
-        lf_clip_precision: u8,
-        lf_quality: u8,
-        lf_pitch_and_family: u8,
-        lf_face_name: [u16; 32],
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
-        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
-    }
-
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn EnumFontFamiliesExW(
-            hdc: *mut c_void,
-            lp_logfont: *mut LogFontW,
-            lp_proc: unsafe extern "system" fn(*const LogFontW, *const c_void, u32, isize) -> i32,
-            l_param: isize,
-            dw_flags: u32,
-        ) -> i32;
-    }
-
-    unsafe extern "system" fn enum_proc(
-        lf: *const LogFontW,
-        _tm: *const c_void,
-        _font_type: u32,
-        l_param: isize,
-    ) -> i32 {
-        if lf.is_null() || l_param == 0 {
-            return 1;
-        }
-        let set = &mut *(l_param as *mut BTreeSet<String>);
-        let face = &(*lf).lf_face_name;
-        let len = face.iter().position(|&c| c == 0).unwrap_or(face.len());
-        let name = String::from_utf16_lossy(&face[..len]).trim().to_string();
-        if !name.is_empty() && !name.starts_with('@') && name.len() <= 64 {
-            let lower = name.to_ascii_lowercase();
-            // Skip symbol-only fonts that render illegible icons instead of text
-            if !lower.contains("wingdings")
-                && !lower.contains("webdings")
-                && !lower.contains("symbol")
-                && !lower.contains("marlett")
-                && !lower.contains("holomdl2")
-                && !lower.contains("segoe mdl2")
-                && !lower.contains("segoe fluent")
-            {
-                set.insert(name);
-            }
-        }
-        1
-    }
-
-    let mut set = BTreeSet::new();
-    unsafe {
-        let hdc = GetDC(std::ptr::null_mut());
-        if !hdc.is_null() {
-            let mut lf: LogFontW = std::mem::zeroed();
-            lf.lf_char_set = DEFAULT_CHARSET;
-            EnumFontFamiliesExW(
-                hdc,
-                &mut lf,
-                enum_proc,
-                &mut set as *mut BTreeSet<String> as isize,
-                0,
-            );
-            ReleaseDC(std::ptr::null_mut(), hdc);
-        }
-    }
-    set.into_iter().collect()
-}
-
-fn detect_system_fonts() -> Vec<String> {
-    use std::collections::BTreeSet;
-    let mut set = BTreeSet::new();
-    #[cfg(target_os = "windows")]
-    {
-        for f in detect_windows_system_fonts() {
-            set.insert(f);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(out) = std::process::Command::new("fc-list")
-            .args([":", "family"])
-            .output()
-        {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                for line in text.lines() {
-                    for part in line.split(',') {
-                        let name = part.trim();
-                        if !name.is_empty() && name.len() <= 64 {
-                            set.insert(name.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if set.is_empty() {
-        for f in [
-            "DejaVu Sans",
-            "DejaVu Sans Mono",
-            "Inter",
-            "JetBrains Mono",
-            "Liberation Sans",
-            "Liberation Mono",
-            "Noto Sans",
-            "Roboto",
-            "Segoe UI",
-            "Ubuntu",
-            "Consolas",
-            "Courier New",
-        ] {
-            set.insert(f.to_string());
-        }
-    }
-    let mut res = Vec::with_capacity(set.len() + 2);
-    res.push("Системный".to_string());
-    res.push("monospace".to_string());
-    for f in set {
-        if f != "Системный" && f != "monospace" {
-            res.push(f);
-        }
-    }
-    res
-}
+// System font detection moved to `src/fs_dialogs.rs`.
 
 fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
     let m3 = ui.global::<M3>();
@@ -2346,11 +1816,85 @@ fn load_instance_into_editor(ui: &MainWindow, cfg: &LauncherConfig, data_dir: &P
         scan_subfolder_entries(&instances_dir, &inst.id, "datapacks"),
     ))));
     ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(
-        scan_subfolder_entries(&instances_dir, &inst.id, "saves"),
+        build_ui_worlds_list(&instances_dir, &inst.id),
+    ))));
+    ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(
+        build_ui_servers_list(&instances_dir, &inst.id),
     ))));
     ui.set_screenshots_list(ModelRc::from(Rc::new(VecModel::from(
         scan_subfolder_entries(&instances_dir, &inst.id, "screenshots"),
     ))));
+}
+
+fn decode_base64_simple(input: &str) -> Option<Vec<u8>> {
+    let mut buf = Vec::with_capacity(input.len() * 3 / 4);
+    let mut val = 0u32;
+    let mut bits = 0i32;
+    for b in input.bytes() {
+        let d = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        val = (val << 6) | d;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            buf.push(((val >> bits) & 0xff) as u8);
+        }
+    }
+    Some(buf)
+}
+
+fn load_slint_image_from_b64(b64: &str) -> Option<slint::Image> {
+    let bytes = decode_base64_simple(b64)?;
+    let dyn_img = image::load_from_memory(&bytes).ok()?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut pixel_buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    pixel_buf.make_mut_bytes().copy_from_slice(rgba.as_raw());
+    Some(slint::Image::from_rgba8(pixel_buf))
+}
+
+fn build_ui_worlds_list(instances_dir: &PathBuf, inst_id: &str) -> Vec<UiWorldEntry> {
+    let mc_dir = instances_dir.join(inst_id).join(".minecraft");
+    worlds::scan_worlds(&mc_dir)
+        .into_iter()
+        .map(|w| {
+            let icon_opt = w.icon_path.as_deref().and_then(load_slint_image_any);
+            let has_icon = icon_opt.is_some();
+            UiWorldEntry {
+                folder: SharedString::from(w.folder_name),
+                name: SharedString::from(w.display_name),
+                detail: SharedString::from(w.detail),
+                backups: w.backup_count as i32,
+                has_icon,
+                icon: icon_opt.unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+fn build_ui_servers_list(instances_dir: &PathBuf, inst_id: &str) -> Vec<UiServerEntry> {
+    let mc_dir = instances_dir.join(inst_id).join(".minecraft");
+    worlds::load_servers_dat(&mc_dir)
+        .into_iter()
+        .map(|s| {
+            let icon_opt = s.icon_b64.as_deref().and_then(load_slint_image_from_b64);
+            let has_icon = icon_opt.is_some();
+            UiServerEntry {
+                name: SharedString::from(s.name),
+                ip: SharedString::from(s.ip),
+                has_icon,
+                icon: icon_opt.unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 fn sync_discord_launcher_state(
@@ -2380,6 +1924,12 @@ fn current_meta(meta_holder: &Arc<Mutex<Arc<MetaClient>>>) -> Arc<MetaClient> {
 
 fn main() -> Result<()> {
     env_logger::init();
+    let _single_instance_guard = match SingleInstanceGuard::try_acquire_default() {
+        SingleInstanceOutcome::Primary(guard) => guard,
+        SingleInstanceOutcome::SecondaryNotified => {
+            return Ok(());
+        }
+    };
     ensure_linux_desktop_icon_integration();
 
     let launcher_start_ts = SystemTime::now()
@@ -2409,10 +1959,24 @@ fn main() -> Result<()> {
     let log_buf: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(vec![
         "[AxyLauncher] Launcher started.".to_string(),
     ]));
+    let last_crash_report: Arc<Mutex<Option<(String, crash_analyzer::CrashReport)>>> =
+        Arc::new(Mutex::new(None));
     let active_kill_tx: Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>> =
         Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     let ui = MainWindow::new()?;
+    {
+        let ui_weak_focus = ui.as_weak();
+        _single_instance_guard.set_on_focus(move || {
+            let w = ui_weak_focus.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    let _ = ui.show();
+                    ui.window().set_minimized(false);
+                }
+            });
+        });
+    }
     ui.global::<Tr>()
         .on_translate(|key, _rev| SharedString::from(i18n::translate_current(key.as_str())));
     {
@@ -5294,6 +4858,7 @@ fn main() -> Result<()> {
         let rt = rt.clone();
         let meta_holder = meta_holder.clone();
         let log_buf = log_buf.clone();
+        let last_crash_report = last_crash_report.clone();
         let instance_logs = instance_logs.clone();
         let active_kill_tx = active_kill_tx.clone();
         let tray_ctrl = tray_ctrl.clone();
@@ -5412,6 +4977,11 @@ fn main() -> Result<()> {
             let log_buf_done = log_buf.clone();
             let instance_logs_cb = instance_logs.clone();
             let instance_logs_done = instance_logs.clone();
+            let last_crash_done = last_crash_report.clone();
+            *last_crash_report.lock().unwrap() = None;
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_crash_banner_visible(false);
+            }
             let config_inst_log = config.clone();
             let inst_id_log = inst.id.clone();
             let meta = current_meta(&meta_holder);
@@ -5596,19 +5166,24 @@ fn main() -> Result<()> {
                             });
                         }
                         if outcome.exit_code != 0 && outcome.exit_code != -1 {
-                            let diag_key = {
+                            let report_opt = {
                                 let logs_guard = instance_logs_done.lock().unwrap();
                                 logs_guard
                                     .get(&inst_id)
-                                    .and_then(|lines| launcher::analyze_crash_logs(lines))
+                                    .and_then(|lines| crash_analyzer::analyze_crash(lines))
                             };
-                            if let Some(key) = diag_key {
+                            if let Some(report) = report_opt {
                                 let title = i18n::translate_current("Диагностика краша");
-                                let reason = i18n::translate_current(key);
-                                let full_diag = format!("[{}] {}", title, reason);
+                                let reason = i18n::translate_current(report.summary_key);
+                                let full_diag = if report.detail.is_empty() {
+                                    format!("[{}] {}", title, reason)
+                                } else {
+                                    format!("[{}] {} ({})", title, reason, report.detail)
+                                };
                                 let log_diag = format!(
-                                    "[Crash Diagnostics] {}",
-                                    i18n::translate(key, "en")
+                                    "[Crash Diagnostics] {} ({})",
+                                    i18n::translate(report.summary_key, "en"),
+                                    report.detail
                                 );
                                 append_instance_log_to_ui(
                                     &ui_weak_done,
@@ -5618,11 +5193,23 @@ fn main() -> Result<()> {
                                     log_diag.clone(),
                                 );
                                 append_log_to_ui(&ui_weak_done, &log_buf_done, log_diag);
+                                let action_label = if report.action_label_key.is_empty() {
+                                    String::new()
+                                } else {
+                                    i18n::translate_current(report.action_label_key).to_string()
+                                };
+                                let summary_for_ui = reason.to_string();
+                                let detail_for_ui = report.detail.clone();
+                                *last_crash_done.lock().unwrap() = Some((inst_id.clone(), report));
                                 let w_diag = ui_weak_done.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(ui) = w_diag.upgrade() {
                                         ui.set_status_is_error(true);
                                         ui.set_status_text(SharedString::from(full_diag));
+                                        ui.set_crash_banner_visible(true);
+                                        ui.set_crash_banner_summary(SharedString::from(summary_for_ui));
+                                        ui.set_crash_banner_detail(SharedString::from(detail_for_ui));
+                                        ui.set_crash_banner_action_label(SharedString::from(action_label));
                                     }
                                 });
                             }
@@ -6358,10 +5945,12 @@ fn main() -> Result<()> {
                                         match extract_world_zip(&tmp_zip, &target_dir, &title_str) {
                                             Ok(world_dir) => {
                                                 let _ = tokio::fs::remove_file(&tmp_zip).await;
-                                                let list = scan_subfolder_entries(&instances_dir, &inst.id, "saves");
+                                                let insts_ui = instances_dir.clone();
+                                                let inst_id_ui = inst.id.clone();
                                                 let w = ui_weak.clone();
                                                 let _ = slint::invoke_from_event_loop(move || {
                                                     if let Some(ui) = w.upgrade() {
+                                                        let list = build_ui_worlds_list(&insts_ui, &inst_id_ui);
                                                         ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(list))));
                                                     }
                                                 });
@@ -6504,9 +6093,11 @@ fn main() -> Result<()> {
                                                 });
                                             }
                                             AssetKind::World => {
-                                                let list = scan_subfolder_entries(&insts_c, &inst_id_c, "saves");
+                                                let insts_ui = insts_c.clone();
+                                                let inst_id_ui = inst_id_c.clone();
                                                 let _ = slint::invoke_from_event_loop(move || {
                                                     if let Some(ui) = w.upgrade() {
+                                                        let list = build_ui_worlds_list(&insts_ui, &inst_id_ui);
                                                         ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(list))));
                                                     }
                                                 });
@@ -7160,6 +6751,407 @@ fn main() -> Result<()> {
     {
         let ui_weak = ui.as_weak();
         let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        ui.on_backup_world(move |folder| {
+            let (instances_dir, sel_id) = {
+                let cfg = config.lock().unwrap();
+                let Some(id) = cfg.selected_instance_id.clone() else { return; };
+                (cfg.resolve_instances_dir(&data_dir), id)
+            };
+            let mc_dir = instances_dir.join(&sel_id).join(".minecraft");
+            match worlds::backup_world(&mc_dir, folder.as_str()) {
+                Ok(zip_path) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        let list = build_ui_worlds_list(&instances_dir, &sel_id);
+                        ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(list))));
+                        ui.set_status_is_error(false);
+                        ui.set_status_text(SharedString::from(format!(
+                            "Backup created: {}",
+                            zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("world.zip")
+                        )));
+                    }
+                    append_log_to_ui(
+                        &ui_weak,
+                        &log_buf,
+                        format!("[Worlds] Created backup for '{}': {:?}", folder, zip_path),
+                    );
+                }
+                Err(e) => append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    format!("[Worlds] Backup error for '{}': {}", folder, e),
+                ),
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        ui.on_restore_world_backup(move |folder| {
+            let (instances_dir, sel_id) = {
+                let cfg = config.lock().unwrap();
+                let Some(id) = cfg.selected_instance_id.clone() else { return; };
+                (cfg.resolve_instances_dir(&data_dir), id)
+            };
+            let mc_dir = instances_dir.join(&sel_id).join(".minecraft");
+            match worlds::restore_latest_world_backup(&mc_dir, folder.as_str()) {
+                Ok(bak_name) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        let list = build_ui_worlds_list(&instances_dir, &sel_id);
+                        ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(list))));
+                        ui.set_status_is_error(false);
+                        ui.set_status_text(SharedString::from(format!(
+                            "Restored world '{}' from {}",
+                            folder, bak_name
+                        )));
+                    }
+                    append_log_to_ui(
+                        &ui_weak,
+                        &log_buf,
+                        format!("[Worlds] Restored '{}' from {}", folder, bak_name),
+                    );
+                }
+                Err(e) => append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    format!("[Worlds] Restore error for '{}': {}", folder, e),
+                ),
+            }
+        });
+    }
+    {
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        ui.on_open_world_datapacks(move |folder| {
+            let cfg = config.lock().unwrap();
+            let Some(sel_id) = cfg.selected_instance_id.as_ref() else { return; };
+            let dp_dir = cfg
+                .resolve_instances_dir(&data_dir)
+                .join(sel_id)
+                .join(".minecraft")
+                .join("saves")
+                .join(folder.as_str())
+                .join("datapacks");
+            let _ = std::fs::create_dir_all(&dp_dir);
+            let _ = open::that(&dp_dir);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        ui.on_play_world(move |folder| {
+            {
+                let mut cfg = config.lock().unwrap();
+                let sel_id = cfg.selected_instance_id.clone();
+                if let Some(inst) = cfg
+                    .instances
+                    .iter_mut()
+                    .find(|i| Some(&i.id) == sel_id.as_ref())
+                {
+                    inst.enable_auto_join = true;
+                    inst.quick_play_world = folder.to_string();
+                    inst.quick_play_server.clear();
+                }
+                save_config(&data_dir, &cfg);
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.invoke_launch_selected_instance(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        ui.on_add_server_entry(move |name, ip| {
+            let ip_trim = ip.trim().to_string();
+            if ip_trim.is_empty() {
+                return;
+            }
+            let name_trim = if name.trim().is_empty() {
+                ip_trim.clone()
+            } else {
+                name.trim().to_string()
+            };
+            let (instances_dir, sel_id) = {
+                let cfg = config.lock().unwrap();
+                let Some(id) = cfg.selected_instance_id.clone() else { return; };
+                (cfg.resolve_instances_dir(&data_dir), id)
+            };
+            let mc_dir = instances_dir.join(&sel_id).join(".minecraft");
+            let mut list = worlds::load_servers_dat(&mc_dir);
+            list.push(worlds::ServerEntry {
+                name: name_trim.clone(),
+                ip: ip_trim.clone(),
+                icon_b64: None,
+                accept_textures: None,
+            });
+            match worlds::save_servers_dat(&mc_dir, &list) {
+                Ok(()) => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        let ui_list = build_ui_servers_list(&instances_dir, &sel_id);
+                        ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(ui_list))));
+                    }
+                    append_log_to_ui(
+                        &ui_weak,
+                        &log_buf,
+                        format!("[Servers] Added server '{}' ({})", name_trim, ip_trim),
+                    );
+                }
+                Err(e) => append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    format!("[Servers] Failed to save servers.dat: {}", e),
+                ),
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        ui.on_delete_server_entry(move |idx| {
+            let (instances_dir, sel_id) = {
+                let cfg = config.lock().unwrap();
+                let Some(id) = cfg.selected_instance_id.clone() else { return; };
+                (cfg.resolve_instances_dir(&data_dir), id)
+            };
+            let mc_dir = instances_dir.join(&sel_id).join(".minecraft");
+            let mut list = worlds::load_servers_dat(&mc_dir);
+            let i = idx as usize;
+            if i < list.len() {
+                let removed = list.remove(i);
+                if let Err(e) = worlds::save_servers_dat(&mc_dir, &list) {
+                    append_log_to_ui(
+                        &ui_weak,
+                        &log_buf,
+                        format!("[Servers] Failed to save servers.dat: {}", e),
+                    );
+                    return;
+                }
+                if let Some(ui) = ui_weak.upgrade() {
+                    let ui_list = build_ui_servers_list(&instances_dir, &sel_id);
+                    ui.set_servers_list(ModelRc::from(Rc::new(VecModel::from(ui_list))));
+                }
+                append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    format!("[Servers] Removed server '{}' ({})", removed.name, removed.ip),
+                );
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        ui.on_join_server_entry(move |ip| {
+            let ip_trim = ip.trim().to_string();
+            if ip_trim.is_empty() {
+                return;
+            }
+            {
+                let mut cfg = config.lock().unwrap();
+                let sel_id = cfg.selected_instance_id.clone();
+                if let Some(inst) = cfg
+                    .instances
+                    .iter_mut()
+                    .find(|i| Some(&i.id) == sel_id.as_ref())
+                {
+                    inst.enable_auto_join = true;
+                    inst.quick_play_server = ip_trim;
+                    inst.quick_play_world.clear();
+                }
+                save_config(&data_dir, &cfg);
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.invoke_launch_selected_instance(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_dismiss_crash_banner(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_crash_banner_visible(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        let last_crash_report = last_crash_report.clone();
+        ui.on_apply_crash_fix(move || {
+            let Some((inst_id, report)) = last_crash_report.lock().unwrap().clone() else {
+                return;
+            };
+            use crate::crash_analyzer::CrashFixAction;
+            match report.action {
+                CrashFixAction::IncreaseRam { suggested_mb } => {
+                    let mut cfg = config.lock().unwrap();
+                    let default_max_mb = cfg.max_memory_mb;
+                    if let Some(inst) = cfg.instances.iter_mut().find(|i| i.id == inst_id) {
+                        let cur = inst
+                            .custom_max_memory_mb
+                            .unwrap_or(default_max_mb)
+                            .max(1024);
+                        let next_mb = (cur + 2048).max(suggested_mb).min(32768);
+                        inst.override_memory = true;
+                        inst.custom_max_memory_mb = Some(next_mb);
+                        save_config(&data_dir, &cfg);
+                        if let Some(ui) = ui_weak.upgrade() {
+                            sync_ui_from_config(&ui, &cfg);
+                            ui.set_crash_banner_visible(false);
+                            ui.set_status_is_error(false);
+                            ui.set_status_text(SharedString::from(format!(
+                                "RAM limit increased to {} MB",
+                                next_mb
+                            )));
+                        }
+                        append_log_to_ui(
+                            &ui_weak,
+                            &log_buf,
+                            format!("[Crash Fix] Increased max RAM for '{}' to {} MB.", inst_id, next_mb),
+                        );
+                    }
+                }
+                CrashFixAction::SwitchJava { required_major } => {
+                    let mut cfg = config.lock().unwrap();
+                    if let Some(inst) = cfg.instances.iter_mut().find(|i| i.id == inst_id) {
+                        inst.override_java = false;
+                        inst.custom_java_path = None;
+                        save_config(&data_dir, &cfg);
+                        if let Some(ui) = ui_weak.upgrade() {
+                            sync_ui_from_config(&ui, &cfg);
+                            ui.set_crash_banner_visible(false);
+                            ui.set_status_is_error(false);
+                            ui.set_status_text(SharedString::from(format!(
+                                "Java reset to auto (requires Java {}+)",
+                                required_major
+                            )));
+                        }
+                        append_log_to_ui(
+                            &ui_weak,
+                            &log_buf,
+                            format!(
+                                "[Crash Fix] Reset Java override to auto-managed (Java {}+).",
+                                required_major
+                            ),
+                        );
+                    }
+                }
+                CrashFixAction::DisableMod { mod_hint } => {
+                    let mods_dir = {
+                        let cfg = config.lock().unwrap();
+                        cfg.resolve_instances_dir(&data_dir)
+                            .join(&inst_id)
+                            .join(".minecraft")
+                            .join("mods")
+                    };
+                    let needle = mod_hint
+                        .to_lowercase()
+                        .replace(".jar", "")
+                        .replace('_', "-");
+                    let mut disabled_name: Option<String> = None;
+                    if let Ok(entries) = std::fs::read_dir(&mods_dir) {
+                        for e in entries.flatten() {
+                            let fname = e.file_name().to_string_lossy().to_string();
+                            let low = fname.to_lowercase().replace('_', "-");
+                            if low.ends_with(".jar") && low.contains(&needle) {
+                                let new_path = e.path().with_file_name(format!("{}.disabled", fname));
+                                if std::fs::rename(e.path(), &new_path).is_ok() {
+                                    disabled_name = Some(fname);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_crash_banner_visible(false);
+                        if let Some(fname) = disabled_name {
+                            ui.set_status_is_error(false);
+                            ui.set_status_text(SharedString::from(format!(
+                                "Disabled mod: {}",
+                                fname
+                            )));
+                            append_log_to_ui(
+                                &ui_weak,
+                                &log_buf,
+                                format!("[Crash Fix] Disabled mod '{}'.", fname),
+                            );
+                        } else {
+                            ui.set_active_tab(5);
+                            ui.set_edit_subtab(2);
+                            ui.set_status_text(SharedString::from(format!(
+                                "Open Mods tab to inspect '{}'",
+                                mod_hint
+                            )));
+                        }
+                    }
+                }
+                CrashFixAction::OpenModsTab => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_crash_banner_visible(false);
+                        ui.set_active_tab(5);
+                        ui.set_edit_subtab(2);
+                    }
+                }
+                CrashFixAction::OpenConfigFolder { file_hint } => {
+                    let cfg_dir = {
+                        let cfg = config.lock().unwrap();
+                        cfg.resolve_instances_dir(&data_dir)
+                            .join(&inst_id)
+                            .join(".minecraft")
+                            .join("config")
+                    };
+                    let _ = std::fs::create_dir_all(&cfg_dir);
+                    let _ = open::that(&cfg_dir);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_crash_banner_visible(false);
+                        ui.set_status_text(SharedString::from(format!(
+                            "Opened config folder ({})",
+                            file_hint
+                        )));
+                    }
+                }
+                CrashFixAction::ToggleZinkOrGpu => {
+                    let mut cfg = config.lock().unwrap();
+                    if let Some(inst) = cfg.instances.iter_mut().find(|i| i.id == inst_id) {
+                        inst.override_linux_tweaks = true;
+                        inst.custom_use_zink = !inst.custom_use_zink;
+                        let zink_on = inst.custom_use_zink;
+                        save_config(&data_dir, &cfg);
+                        if let Some(ui) = ui_weak.upgrade() {
+                            sync_ui_from_config(&ui, &cfg);
+                            ui.set_crash_banner_visible(false);
+                            ui.set_status_text(SharedString::from(if zink_on {
+                                "Zink enabled for this instance"
+                            } else {
+                                "Zink disabled for this instance"
+                            }));
+                        }
+                    }
+                }
+                CrashFixAction::RefreshAccount => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_crash_banner_visible(false);
+                        ui.set_active_tab(1);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
         let rt = rt.clone();
         let meta_holder = meta_holder.clone();
         let log_buf = log_buf.clone();
@@ -7173,7 +7165,7 @@ fn main() -> Result<()> {
             };
             let full = {
                 let buf = log_buf.lock().unwrap();
-                buf.join("\n")
+                log_sanitizer::sanitize_log(&buf.join("\n"))
             };
             append_log_to_ui(
                 &ui_weak,
@@ -7558,9 +7550,11 @@ fn main() -> Result<()> {
                                             });
                                         }
                                         AssetKind::World => {
-                                            let list = scan_subfolder_entries(&insts_c, &inst_id_c, "saves");
+                                            let insts_ui = insts_c.clone();
+                                            let inst_id_ui = inst_id_c.clone();
                                             let _ = slint::invoke_from_event_loop(move || {
                                                 if let Some(ui) = w.upgrade() {
+                                                    let list = build_ui_worlds_list(&insts_ui, &inst_id_ui);
                                                     ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(list))));
                                                 }
                                             });
@@ -9177,7 +9171,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.4.2"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.4.3"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]
