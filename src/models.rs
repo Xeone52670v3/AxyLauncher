@@ -291,6 +291,10 @@ pub struct Account {
     pub auth_login_url: Option<String>,
     #[serde(default)]
     pub auth_refresh_url: Option<String>,
+    #[serde(default)]
+    pub offline_skin_path: Option<String>,
+    #[serde(default)]
+    pub offline_skin_slim: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

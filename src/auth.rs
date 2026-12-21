@@ -145,6 +145,8 @@ pub fn create_offline_account(username: &str, custom_uuid: Option<&str>) -> Resu
         auth_server_url: None,
         auth_login_url: None,
         auth_refresh_url: None,
+        offline_skin_path: None,
+        offline_skin_slim: false,
     })
 }
 
@@ -290,6 +292,8 @@ pub async fn authenticate_yggdrasil(
         auth_server_url: Some(resolved_base),
         auth_login_url: login_override,
         auth_refresh_url: refresh_override,
+        offline_skin_path: None,
+        offline_skin_slim: false,
     })
 }
 
@@ -587,6 +591,8 @@ async fn complete_xbox_and_minecraft_auth(
         auth_server_url: None,
         auth_login_url: None,
         auth_refresh_url: None,
+        offline_skin_path: None,
+        offline_skin_slim: false,
     })
 }
 

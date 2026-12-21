@@ -2504,6 +2504,242 @@ impl MetaClient {
         Ok(updated)
     }
 
+    /// Update installed Resource Packs, Shader Packs, or Data Packs via Modrinth SHA-1 API.
+    pub async fn update_instance_assets(
+        &self,
+        dir: &Path,
+        sub: &str,
+        mc_version: &str,
+        loader: &LoaderType,
+        log_cb: impl Fn(String),
+    ) -> Result<usize> {
+        if sub == "mods" {
+            return self.update_instance_mods(dir, mc_version, loader, log_cb).await;
+        }
+        if !dir.is_dir() {
+            return Ok(0);
+        }
+
+        let loaders: Vec<&str> = match sub {
+            "resourcepacks" => vec!["minecraft"],
+            "shaderpacks" => vec!["iris", "optifine", "canvas"],
+            "datapacks" => vec!["datapack"],
+            _ => return Ok(0),
+        };
+        let tag = match sub {
+            "resourcepacks" => "ResourcePacks",
+            "shaderpacks" => "Shaders",
+            "datapacks" => "DataPacks",
+            _ => "Assets",
+        };
+
+        use sha1::{Digest, Sha1};
+        let mut hash_to_path: std::collections::HashMap<String, std::path::PathBuf> =
+            std::collections::HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !fname.ends_with(".zip") && !fname.ends_with(".jar") {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&p) {
+                    let sha = hex::encode(Sha1::digest(&bytes));
+                    hash_to_path.insert(sha, p);
+                }
+            }
+        }
+
+        if hash_to_path.is_empty() {
+            return Ok(0);
+        }
+
+        let hashes: Vec<String> = hash_to_path.keys().cloned().collect();
+        let body = serde_json::json!({
+            "hashes": hashes,
+            "algorithm": "sha1",
+            "loaders": loaders,
+            "game_versions": [mc_version]
+        });
+
+        let resp = self
+            .http
+            .post("https://api.modrinth.com/v2/version_files/update")
+            .json(&body)
+            .send()
+            .await
+            .context("Failed to query Modrinth asset updates")?
+            .error_for_status()?;
+
+        let map: serde_json::Value = resp.json().await?;
+        let Some(obj) = map.as_object() else {
+            return Ok(0);
+        };
+
+        let mut updated = 0usize;
+        for (old_hash, ver_obj) in obj {
+            let Some(old_path) = hash_to_path.get(old_hash) else {
+                continue;
+            };
+            let Some(files) = ver_obj["files"].as_array() else {
+                continue;
+            };
+            let chosen = files
+                .iter()
+                .find(|f| f["primary"].as_bool() == Some(true))
+                .or_else(|| files.first());
+            let Some(file_obj) = chosen else {
+                continue;
+            };
+            let new_sha = file_obj["hashes"]["sha1"].as_str().unwrap_or("");
+            if new_sha.is_empty() || new_sha.eq_ignore_ascii_case(old_hash) {
+                continue;
+            }
+            let Some(dl_url) = file_obj["url"].as_str() else {
+                continue;
+            };
+            let Some(new_fname) = file_obj["filename"].as_str() else {
+                continue;
+            };
+            if let Ok(resp_file) = self.http.get(dl_url).send().await {
+                if resp_file.status().is_success() {
+                    if let Ok(bytes) = resp_file.bytes().await {
+                        let new_path = dir.join(new_fname);
+                        if tokio::fs::write(&new_path, &bytes).await.is_ok() {
+                            if &new_path != old_path {
+                                let _ = tokio::fs::remove_file(old_path).await;
+                            }
+                            let old_name = old_path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("pack.zip");
+                            log_cb(format!("[{}] Updated: {} -> {}", tag, old_name, new_fname));
+                            updated += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Batch-fetch missing Modrinth project icons by SHA-1 file hashes and cache them as `<sha1>.png`.
+    pub async fn fetch_modrinth_icons_by_hashes(
+        &self,
+        hashes: &[String],
+        cache_dir: &Path,
+    ) -> usize {
+        if hashes.is_empty() {
+            return 0;
+        }
+        let body = serde_json::json!({
+            "hashes": hashes,
+            "algorithm": "sha1"
+        });
+        let Ok(resp) = self
+            .http
+            .post("https://api.modrinth.com/v2/version_files")
+            .json(&body)
+            .send()
+            .await
+        else {
+            return 0;
+        };
+        if !resp.status().is_success() {
+            return 0;
+        }
+        let Ok(map) = resp.json::<serde_json::Value>().await else {
+            return 0;
+        };
+        let Some(obj) = map.as_object() else {
+            return 0;
+        };
+
+        let mut hash_to_pid: Vec<(String, String)> = Vec::new();
+        let mut unique_pids: Vec<String> = Vec::new();
+        for (h, ver) in obj {
+            if let Some(pid) = ver["project_id"].as_str() {
+                hash_to_pid.push((h.clone(), pid.to_string()));
+                if !unique_pids.iter().any(|x| x == pid) {
+                    unique_pids.push(pid.to_string());
+                }
+            }
+        }
+        if unique_pids.is_empty() {
+            return 0;
+        }
+
+        let ids_json = serde_json::to_string(&unique_pids).unwrap_or_else(|_| "[]".to_string());
+        let Ok(p_resp) = self
+            .http
+            .get("https://api.modrinth.com/v2/projects")
+            .query(&[("ids", ids_json)])
+            .send()
+            .await
+        else {
+            return 0;
+        };
+        if !p_resp.status().is_success() {
+            return 0;
+        }
+        let Ok(projects) = p_resp.json::<Vec<serde_json::Value>>().await else {
+            return 0;
+        };
+
+        let mut pid_to_icon: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for p in projects {
+            if let (Some(pid), Some(icon_url)) = (p["id"].as_str(), p["icon_url"].as_str()) {
+                if !icon_url.trim().is_empty() {
+                    pid_to_icon.insert(pid.to_string(), icon_url.to_string());
+                }
+            }
+        }
+        if pid_to_icon.is_empty() {
+            return 0;
+        }
+
+        let _ = tokio::fs::create_dir_all(cache_dir).await;
+        let mut downloaded_by_url: std::collections::HashMap<String, Vec<u8>> =
+            std::collections::HashMap::new();
+        let mut saved = 0usize;
+        for (sha, pid) in hash_to_pid {
+            let Some(url) = pid_to_icon.get(&pid) else {
+                continue;
+            };
+            let dest = cache_dir.join(format!("{}.png", sha));
+            if dest.is_file() {
+                continue;
+            }
+            let bytes_opt = if let Some(b) = downloaded_by_url.get(url) {
+                Some(b.clone())
+            } else if let Ok(r) = self.http.get(url).send().await {
+                if r.status().is_success() {
+                    r.bytes().await.ok().map(|b| {
+                        let v = b.to_vec();
+                        downloaded_by_url.insert(url.clone(), v.clone());
+                        v
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(bytes) = bytes_opt {
+                if tokio::fs::write(&dest, &bytes).await.is_ok() {
+                    saved += 1;
+                }
+            }
+        }
+        saved
+    }
+
     pub async fn upload_log(
         &self,
         content: &str,

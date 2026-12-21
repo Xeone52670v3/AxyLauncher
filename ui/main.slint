@@ -339,6 +339,7 @@ export struct UiAccount {
     can_refresh: bool,
     is_microsoft: bool,
     token_expired: bool,
+    avatar: image,
 }
 
 export struct UiColorSwatch {
@@ -386,12 +387,17 @@ export struct UiInstalledMod {
     display_name: string,
     enabled: bool,
     size_kb: string,
+    has_icon: bool,
+    icon: image,
 }
 
 export struct UiSimpleEntry {
+    filename: string,
     name: string,
     detail: string,
     enabled: bool,
+    has_icon: bool,
+    icon: image,
 }
 
 export struct UiWorldEntry {
@@ -2017,17 +2023,23 @@ export component MainWindow inherits Window {
     in-out property <color> custom-accent-preview: #7C5CBF;
     in-out property <[UiColorSwatch]> custom-saved-colors: [];
 
-    // Microsoft Skin & Cape Manager Modal (Screenshot 2!)
+    // Skin & Cape Manager Modal (Microsoft, Offline, and External Providers)
     in-out property <bool> show-skin-modal: false;
+    in-out property <int> skin-modal-mode: 0; // 0=Microsoft, 1=Offline, 2=External (Ely.by/LittleSkin/Yggdrasil)
     in-out property <string> skin-account-id: "";
     in-out property <string> skin-account-name: "";
+    in-out property <string> skin-account-type-label: "Microsoft";
+    in-out property <string> skin-external-site-url: "";
     in-out property <string> skin-status-text: "";
     in-out property <bool> skin-is-slim: false;
+    in-out property <bool> skin-preview-3d: true;
     in-out property <bool> skin-preview-elytra: false;
     in-out property <image> skin-preview-image;
     in-out property <float> skin-3d-yaw: 25.0;
     in-out property <float> skin-3d-pitch: 10.0;
     callback rotate-skin-3d(float, float);
+    callback toggle-skin-preview-mode(bool);
+    callback refresh-external-skin();
     in-out property <image> cape-preview-image;
     in-out property <string> selected-skin-path: "";
     in-out property <[UiSkinEntry]> saved-skins: [];
@@ -2049,7 +2061,22 @@ export component MainWindow inherits Window {
     in-out property <[string]> instance-groups: ["Все", "Основное", "Модпаки", "Клиенты"];
     in-out property <[UiInstance]> instances: [];
     in-out property <int> selected-instance-index: 0;
+    in-out property <string> selected-instance-id: "";
     in-out property <string> selected-instance-name: "Fabric 1.21.1";
+
+    // Accounts Sidebar & Add Account Modal State
+    in-out property <bool> show-add-account-modal: false;
+    in-out property <string> inspect-account-id: "";
+    in-out property <int> inspect-account-index: -1;
+    in-out property <string> inspect-account-name: "";
+    in-out property <string> inspect-account-type: "";
+    in-out property <string> inspect-account-server: "";
+    in-out property <string> inspect-account-uuid: "";
+    in-out property <bool> inspect-account-active: false;
+    in-out property <bool> inspect-account-can-refresh: false;
+    in-out property <bool> inspect-account-is-microsoft: false;
+    in-out property <bool> inspect-account-expired: false;
+    in-out property <image> inspect-account-avatar;
     in-out property <string> selected-instance-group: "";
     in-out property <string> selected-instance-mc: "1.21.1";
     in-out property <string> selected-instance-loader: "Fabric";
@@ -2187,6 +2214,9 @@ export component MainWindow inherits Window {
     in-out property <[UiAccount]> accounts: [];
     in-out property <string> active-account-name: "Player";
     in-out property <bool> active-account-expired: false;
+    in-out property <image> active-account-avatar;
+    callback move-instance-order(string, int);
+    callback move-account-order(string, int);
     in-out property <string> active-account-type: "Offline";
     in-out property <string> active-account-uuid: "";
 
@@ -2224,7 +2254,7 @@ export component MainWindow inherits Window {
 
     // === ALL FREESMLAUNCHER GLOBAL SETTINGS (EXACT 8 SIDEBAR PAGES + SUBTABS) ===
     in-out property <int> settings-subtab: 0; // 0=Лаунчер, 1=Minecraft, 2=Java, 3=Язык, 4=Прокси, 5=Внешние инструменты, 6=API, 7=О программе
-    in-out property <string> app-version: "0.5.0";
+    in-out property <string> app-version: "0.5.1";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
     in-out property <bool> show-instance-context-menu: false;
@@ -2467,6 +2497,7 @@ export component MainWindow inherits Window {
     callback toggle-installed-mod(string);
     callback delete-installed-mod(string);
     callback update-installed-mods();
+    callback update-instance-assets(string);
     callback toggle-instance-asset(string, string);
     callback delete-instance-asset(string, string);
     callback copy-screenshot-to-clipboard(string);
@@ -2881,9 +2912,17 @@ export component MainWindow inherits Window {
                                 width: 24px;
                                 height: 24px;
                                 y: (parent.height - self.height) / 2;
-                                border-radius: 12px;
-                                background: root.active-account-expired ? M3.error : M3.primary;
-                                Path {
+                                border-radius: 7px;
+                                clip: true;
+                                background: root.active-account-expired ? M3.error : M3.surface-high;
+                                if !root.active-account-expired && root.active-account-avatar.width > 0 : Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.active-account-avatar;
+                                    image-fit: cover;
+                                    image-rendering: pixelated;
+                                }
+                                if root.active-account-expired || root.active-account-avatar.width == 0 : Path {
                                     width: 14px;
                                     height: 14px;
                                     x: 5px;
@@ -3135,43 +3174,139 @@ export component MainWindow inherits Window {
                                     background: M3.primary-container;
                                     border-width: 2px;
                                     border-color: M3.primary;
-                                    opacity: root.selected-instance-index >= 0 && root.selected-instance-index < root.instances.length ? 1.0 : 0.0;
+                                    opacity: (!inst-drag-box.drag-inst-active && root.selected-instance-index >= 0 && root.selected-instance-index < root.instances.length) ? 1.0 : 0.0;
                                     animate y, height { duration: M3.animations-enabled ? 240ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-                                    animate opacity { duration: M3.animations-enabled ? 150ms : 0ms; }
+                                    animate opacity { duration: M3.animations-enabled ? 120ms : 0ms; }
                                 }
 
-                                VerticalLayout {
+                                inst-drag-box := VerticalLayout {
+                                    property <string> drag-inst-id: "";
+                                    property <bool> drag-inst-active: false;
+                                    property <int> drag-inst-current-idx: -1;
+                                    property <int> drag-inst-slot-shift: 0;
+                                    property <length> drag-inst-offset-y: 0px;
                                     spacing: 8px;
 
-                                    for inst[idx] in root.instances : Rectangle {
-                                        property <bool> is-selected: idx == root.selected-instance-index;
+                                    for inst[idx] in root.instances : inst-card := Rectangle {
+                                        property <bool> is-active-slot: idx == root.selected-instance-index;
+                                        property <bool> is-selected: !inst-drag-box.drag-inst-active && self.is-active-slot;
+                                        property <bool> is-being-dragged: inst-drag-box.drag-inst-active && inst-drag-box.drag-inst-id == inst.id;
                                         property <length> card-y: self.y;
                                         property <length> card-h: self.height;
                                         init => {
-                                            if self.is-selected {
+                                            if self.is-active-slot {
                                                 inst-list-host.active-y = self.y;
                                                 inst-list-host.active-h = self.height;
                                             }
                                         }
-                                        changed is-selected => {
-                                            if self.is-selected {
+                                        changed is-active-slot => {
+                                            if self.is-active-slot {
                                                 inst-list-host.active-y = self.y;
                                                 inst-list-host.active-h = self.height;
                                             }
                                         }
                                         changed card-y => {
-                                            if self.is-selected { inst-list-host.active-y = self.y; }
+                                            if self.is-active-slot { inst-list-host.active-y = self.y; }
                                         }
                                         changed card-h => {
-                                            if self.is-selected { inst-list-host.active-h = self.height; }
+                                            if self.is-active-slot { inst-list-host.active-h = self.height; }
                                         }
 
                                         min-height: root.setting-instance-card-size == 0 ? 58px : (root.setting-instance-card-size == 2 ? 96px : 78px);
-                                        border-radius: 20px * M3.radius-scale;
-                                        background: self.is-selected ? transparent : (inst-t.has-hover ? M3.surface-high : M3.surface-low);
-                                        border-width: self.is-selected ? 0px : 1px;
-                                        border-color: self.is-selected ? transparent : M3.outline-variant;
-                                        animate background, border-color { duration: 130ms; }
+                                        background: transparent;
+
+                                        // Stationary TouchArea on outer slot so mouse-y never jitters
+                                        inst-t := TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                                            property <length> drag-start-y: 0px;
+                                            property <bool> did-drag: false;
+                                            pointer-event(ev) => {
+                                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                                                    inst-list-host.active-y = inst-card.y;
+                                                    inst-list-host.active-h = inst-card.height;
+                                                    root.select-instance(inst.id);
+                                                    root.show-folders-menu = false;
+                                                    root.show-ctx-export-submenu = false;
+                                                    root.instance-ctx-name = inst.name;
+                                                    root.instance-ctx-meta = inst.mc_version + " • " + inst.loader;
+                                                    root.instance-ctx-x = self.absolute-position.x + self.mouse-x;
+                                                    root.instance-ctx-y = self.absolute-position.y + self.mouse-y;
+                                                    root.show-instance-context-menu = true;
+                                                } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                                    self.drag-start-y = self.mouse-y;
+                                                    self.did-drag = false;
+                                                    inst-drag-box.drag-inst-id = inst.id;
+                                                    inst-drag-box.drag-inst-current-idx = idx;
+                                                    inst-drag-box.drag-inst-slot-shift = 0;
+                                                    inst-drag-box.drag-inst-active = false;
+                                                    inst-drag-box.drag-inst-offset-y = 0px;
+                                                } else if ev.kind == PointerEventKind.move && self.pressed && inst-drag-box.drag-inst-id != "" {
+                                                    let step = inst-card.height + 8px;
+                                                    let total-dy = self.mouse-y - self.drag-start-y;
+                                                    if !self.did-drag && (total-dy <= -6px || total-dy >= 6px) {
+                                                        self.did-drag = true;
+                                                        inst-drag-box.drag-inst-active = true;
+                                                    }
+                                                    if inst-drag-box.drag-inst-active {
+                                                        let rel-y = total-dy - inst-drag-box.drag-inst-slot-shift * step;
+                                                        if rel-y <= -(step / 2) && inst-drag-box.drag-inst-current-idx > 0 {
+                                                            inst-drag-box.drag-inst-current-idx -= 1;
+                                                            inst-drag-box.drag-inst-slot-shift -= 1;
+                                                            root.move-instance-order(inst-drag-box.drag-inst-id, -1);
+                                                            inst-drag-box.drag-inst-offset-y = total-dy - inst-drag-box.drag-inst-slot-shift * step;
+                                                        } else if rel-y >= (step / 2) && inst-drag-box.drag-inst-current-idx < root.instances.length - 1 {
+                                                            inst-drag-box.drag-inst-current-idx += 1;
+                                                            inst-drag-box.drag-inst-slot-shift += 1;
+                                                            root.move-instance-order(inst-drag-box.drag-inst-id, 1);
+                                                            inst-drag-box.drag-inst-offset-y = total-dy - inst-drag-box.drag-inst-slot-shift * step;
+                                                        } else {
+                                                            inst-drag-box.drag-inst-offset-y = clamp(rel-y, -(step * 0.65), step * 0.65);
+                                                        }
+                                                    }
+                                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                                    inst-drag-box.drag-inst-active = false;
+                                                    inst-drag-box.drag-inst-id = "";
+                                                    inst-drag-box.drag-inst-current-idx = -1;
+                                                    inst-drag-box.drag-inst-slot-shift = 0;
+                                                    inst-drag-box.drag-inst-offset-y = 0px;
+                                                }
+                                            }
+                                            clicked => {
+                                                if !self.did-drag {
+                                                    root.show-instance-context-menu = false;
+                                                    inst-list-host.active-y = inst-card.y;
+                                                    inst-list-host.active-h = inst-card.height;
+                                                    root.select-instance(inst.id);
+                                                }
+                                                self.did-drag = false;
+                                            }
+                                            double-clicked => {
+                                                if !self.did-drag {
+                                                    root.show-instance-context-menu = false;
+                                                    inst-list-host.active-y = inst-card.y;
+                                                    inst-list-host.active-h = inst-card.height;
+                                                    root.select-instance(inst.id);
+                                                    root.launch-selected-instance(false);
+                                                }
+                                                self.did-drag = false;
+                                            }
+                                        }
+
+                                        // Visual card that glides 1:1 with the mouse while dragging
+                                        Rectangle {
+                                            x: 0px;
+                                            y: inst-card.is-being-dragged ? inst-drag-box.drag-inst-offset-y : 0px;
+                                            width: 100%;
+                                            height: 100%;
+                                            border-radius: 20px * M3.radius-scale;
+                                            background: inst-card.is-being-dragged
+                                                ? M3.surface-highest
+                                                : (inst-card.is-selected ? transparent : ((!inst-drag-box.drag-inst-active && inst-t.has-hover) ? M3.surface-high : M3.surface-low));
+                                            border-width: inst-card.is-being-dragged ? 2px : (inst-card.is-selected ? 0px : 1px);
+                                            border-color: inst-card.is-being-dragged ? M3.primary : (inst-card.is-selected ? transparent : M3.outline-variant);
+                                            animate background, border-color { duration: 120ms; }
 
                                 HorizontalLayout {
                                     padding: root.setting-instance-card-size == 0 ? 10px : (root.setting-instance-card-size == 2 ? 18px : 14px);
@@ -3181,7 +3316,24 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
                                         min-width: 0px;
-                                        spacing: 14px;
+                                        spacing: 12px;
+
+                                        // Visual drag handle indicator
+                                        Rectangle {
+                                            width: 22px;
+                                            height: 36px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 6px;
+                                            background: inst-card.is-being-dragged ? M3.primary.with-alpha(0.18) : transparent;
+                                            Text {
+                                                text: "⋮⋮";
+                                                color: inst-card.is-selected ? M3.on-primary-container : M3.on-surface-variant;
+                                                opacity: (inst-t.has-hover || inst-card.is-being-dragged) ? 0.95 : 0.45;
+                                                font-size: 13px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
 
                                         VerticalLayout {
                                             horizontal-stretch: 0;
@@ -3191,7 +3343,7 @@ export component MainWindow inherits Window {
                                                 icon-id: inst.icon_id;
                                                 icon-image: inst.icon_image;
                                                 label: inst.loader == "Horizon (Rust)" ? "HRZ" : inst.loader;
-                                                selected: idx == root.selected-instance-index;
+                                                selected: inst-card.is-selected;
                                             }
                                         }
 
@@ -3202,7 +3354,7 @@ export component MainWindow inherits Window {
                                             spacing: 4px;
                                             Text {
                                                 text: inst.name;
-                                                color: idx == root.selected-instance-index ? M3.on-primary-container : M3.on-surface;
+                                                color: inst-card.is-selected ? M3.on-primary-container : M3.on-surface;
                                                 font-size: root.setting-instance-card-size == 0 ? 13px : (root.setting-instance-card-size == 2 ? 17px : 15px);
                                                 font-weight: 700;
                                                 wrap: root.setting-wrap-instance-names ? word-wrap : no-wrap;
@@ -3215,13 +3367,13 @@ export component MainWindow inherits Window {
                                                 Rectangle {
                                                     height: 20px;
                                                     border-radius: 10px;
-                                                    background: idx == root.selected-instance-index ? M3.on-primary : M3.surface-high;
+                                                    background: inst-card.is-selected ? M3.on-primary : M3.surface-high;
                                                     HorizontalLayout {
                                                         padding-left: 9px;
                                                         padding-right: 9px;
                                                         Text {
                                                             text: inst.mc_version + " • " + inst.loader;
-                                                            color: idx == root.selected-instance-index ? M3.primary : M3.on-surface-variant;
+                                                            color: inst-card.is-selected ? M3.primary : M3.on-surface-variant;
                                                             font-size: 11px;
                                                             font-weight: 600;
                                                             vertical-alignment: center;
@@ -3256,40 +3408,10 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 0;
                                         alignment: center;
                                         spacing: 2px;
-                                        Text { text: inst.group; color: idx == root.selected-instance-index ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; font-weight: 600; horizontal-alignment: right; }
+                                        Text { text: inst.group; color: inst-card.is-selected ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; font-weight: 600; horizontal-alignment: right; }
                                         if root.setting-show-playtime-instances : Text { text: inst.playtime_text == "Готов" ? Tr.t("Готов") : inst.playtime_text; color: M3.success; font-size: 10px; font-weight: 600; horizontal-alignment: right; }
                                     }
                                 }
-
-                                        inst-t := TouchArea {
-                                            mouse-cursor: pointer;
-                                            pointer-event(ev) => {
-                                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
-                                                    inst-list-host.active-y = parent.y;
-                                                    inst-list-host.active-h = parent.height;
-                                                    root.select-instance(inst.id);
-                                                    root.show-folders-menu = false;
-                                                    root.show-ctx-export-submenu = false;
-                                                    root.instance-ctx-name = inst.name;
-                                                    root.instance-ctx-meta = inst.mc_version + " • " + inst.loader;
-                                                    root.instance-ctx-x = self.absolute-position.x + self.mouse-x;
-                                                    root.instance-ctx-y = self.absolute-position.y + self.mouse-y;
-                                                    root.show-instance-context-menu = true;
-                                                }
-                                            }
-                                            clicked => {
-                                                root.show-instance-context-menu = false;
-                                                inst-list-host.active-y = parent.y;
-                                                inst-list-host.active-h = parent.height;
-                                                root.select-instance(inst.id);
-                                            }
-                                            double-clicked => {
-                                                root.show-instance-context-menu = false;
-                                                inst-list-host.active-y = parent.y;
-                                                inst-list-host.active-h = parent.height;
-                                                root.select-instance(inst.id);
-                                                root.launch-selected-instance(false);
-                                            }
                                         }
                                     }
                                 }
@@ -3489,6 +3611,81 @@ export component MainWindow inherits Window {
                                 text: Tr.t("Консоль / Логи");
                                 svg-path: "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM7.5 17l-1.41-1.41L9.67 12 6.09 8.41 7.5 7l5 5-5 5zm9.5 0h-5v-2h5v2z";
                                 clicked => { root.active-tab = 4; }
+                            }
+
+                            // Compact Move Up / Move Down flat sidebar buttons
+                            HorizontalLayout {
+                                spacing: 4px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: 14px * M3.radius-scale;
+                                    opacity: root.selected-instance-index > 0 ? 1.0 : 0.4;
+                                    background: (root.selected-instance-index > 0 && inst-up-t.has-hover) ? M3.surface-high : transparent;
+                                    animate background { duration: 120ms; }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 5px;
+                                        Path {
+                                            width: 16px;
+                                            height: 16px;
+                                            y: (parent.height - self.height) / 2;
+                                            commands: "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z";
+                                            fill: M3.on-surface-variant;
+                                        }
+                                        Text {
+                                            text: Tr.t("Выше");
+                                            color: M3.on-surface;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    inst-up-t := TouchArea {
+                                        mouse-cursor: root.selected-instance-index > 0 ? pointer : default;
+                                        clicked => {
+                                            if root.selected-instance-index > 0 && root.selected-instance-id != "" {
+                                                root.move-instance-order(root.selected-instance-id, -1);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: 14px * M3.radius-scale;
+                                    opacity: root.selected-instance-index >= 0 && root.selected-instance-index < root.instances.length - 1 ? 1.0 : 0.4;
+                                    background: (root.selected-instance-index >= 0 && root.selected-instance-index < root.instances.length - 1 && inst-dn-t.has-hover) ? M3.surface-high : transparent;
+                                    animate background { duration: 120ms; }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 5px;
+                                        Path {
+                                            width: 16px;
+                                            height: 16px;
+                                            y: (parent.height - self.height) / 2;
+                                            commands: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z";
+                                            fill: M3.on-surface-variant;
+                                        }
+                                        Text {
+                                            text: Tr.t("Ниже");
+                                            color: M3.on-surface;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    inst-dn-t := TouchArea {
+                                        mouse-cursor: root.selected-instance-index >= 0 && root.selected-instance-index < root.instances.length - 1 ? pointer : default;
+                                        clicked => {
+                                            if root.selected-instance-index >= 0 && root.selected-instance-index < root.instances.length - 1 && root.selected-instance-id != "" {
+                                                root.move-instance-order(root.selected-instance-id, 1);
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             M3SidebarAction {
@@ -4127,7 +4324,7 @@ export component MainWindow inherits Window {
                                 height: 100%;
                                 content-spacing: 8px;
                                 for m in root.installed-mods : Rectangle {
-                                    height: 56px;
+                                    height: 58px;
                                     border-radius: 16px;
                                     background: M3.surface-low;
                                     border-width: 1px;
@@ -4139,9 +4336,33 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 12px;
                                             M3Switch { y: (parent.height - self.height) / 2; checked: m.enabled; toggled => { root.toggle-installed-mod(m.filename); } }
+                                            Rectangle {
+                                                width: 38px;
+                                                height: 38px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 10px;
+                                                background: M3.surface-high;
+                                                border-width: 1px;
+                                                border-color: M3.outline-variant;
+                                                clip: true;
+                                                if m.has_icon : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: m.icon;
+                                                    image-fit: cover;
+                                                }
+                                                if !m.has_icon : Path {
+                                                    width: 20px;
+                                                    height: 20px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    commands: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z";
+                                                    fill: M3.on-surface-variant;
+                                                }
+                                            }
                                             VerticalLayout {
                                                 alignment: center;
-                                                Text { text: m.display_name; color: m.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; }
+                                                Text { text: m.display_name; color: m.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
                                                 Text {
                                                     text: root.setting-show-mod-file-sizes
                                                         ? (m.size_kb + (m.enabled ? Tr.t(" • Включён") : Tr.t(" • Отключён")))
@@ -4197,6 +4418,7 @@ export component MainWindow inherits Window {
                             Text { text: root.show-rp-downloader ? Tr.t("Скачать ресурспаки (Modrinth / CurseForge)") : Tr.t("Ресурспаки (") + root.resource-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
+                                M3Chip { text: Tr.t("Обновить"); clicked => { root.update-instance-assets("resourcepacks"); } }
                                 M3Chip { text: Tr.t("Папка resourcepacks"); clicked => { root.open-instance-subfolder("resourcepacks"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -4221,23 +4443,49 @@ export component MainWindow inherits Window {
                                 height: 100%;
                                 content-spacing: 8px;
                                 for rp in root.resource-packs : Rectangle {
-                                    height: 54px;
-                                    border-radius: 14px;
+                                    height: 58px;
+                                    border-radius: 16px;
                                     background: M3.surface-low;
+                                    border-width: 1px;
+                                    border-color: rp.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
                                     HorizontalLayout {
                                         padding-left: 14px;
                                         padding-right: 14px;
                                         alignment: space-between;
                                         HorizontalLayout {
                                             spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: rp.enabled; toggled => { root.toggle-instance-asset("resourcepacks", rp.name); } }
+                                            M3Switch { y: (parent.height - self.height) / 2; checked: rp.enabled; toggled => { root.toggle-instance-asset("resourcepacks", rp.filename); } }
+                                            Rectangle {
+                                                width: 38px;
+                                                height: 38px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 10px;
+                                                background: M3.surface-high;
+                                                border-width: 1px;
+                                                border-color: M3.outline-variant;
+                                                clip: true;
+                                                if rp.has_icon : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: rp.icon;
+                                                    image-fit: cover;
+                                                }
+                                                if !rp.has_icon : Path {
+                                                    width: 20px;
+                                                    height: 20px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    commands: "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9-4.03-9-9-9z";
+                                                    fill: M3.on-surface-variant;
+                                                }
+                                            }
                                             VerticalLayout {
                                                 alignment: center;
-                                                Text { text: rp.name; color: rp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; }
+                                                Text { text: rp.name; color: rp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
                                                 Text { text: rp.detail; color: M3.on-surface-variant; font-size: 11px; }
                                             }
                                         }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("resourcepacks", rp.name); } }
+                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("resourcepacks", rp.filename); } }
                                     }
                                 }
                             }
@@ -4283,6 +4531,7 @@ export component MainWindow inherits Window {
                             Text { text: root.show-shader-downloader ? Tr.t("Скачать шейдерпаки (Modrinth / CurseForge)") : Tr.t("Шейдерпаки (") + root.shader-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
+                                M3Chip { text: Tr.t("Обновить"); clicked => { root.update-instance-assets("shaderpacks"); } }
                                 M3Chip { text: Tr.t("Папка shaderpacks"); clicked => { root.open-instance-subfolder("shaderpacks"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -4307,23 +4556,49 @@ export component MainWindow inherits Window {
                                 height: 100%;
                                 content-spacing: 8px;
                                 for sp in root.shader-packs : Rectangle {
-                                    height: 54px;
-                                    border-radius: 14px;
+                                    height: 58px;
+                                    border-radius: 16px;
                                     background: M3.surface-low;
+                                    border-width: 1px;
+                                    border-color: sp.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
                                     HorizontalLayout {
                                         padding-left: 14px;
                                         padding-right: 14px;
                                         alignment: space-between;
                                         HorizontalLayout {
                                             spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: sp.enabled; toggled => { root.toggle-instance-asset("shaderpacks", sp.name); } }
+                                            M3Switch { y: (parent.height - self.height) / 2; checked: sp.enabled; toggled => { root.toggle-instance-asset("shaderpacks", sp.filename); } }
+                                            Rectangle {
+                                                width: 38px;
+                                                height: 38px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 10px;
+                                                background: M3.surface-high;
+                                                border-width: 1px;
+                                                border-color: M3.outline-variant;
+                                                clip: true;
+                                                if sp.has_icon : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: sp.icon;
+                                                    image-fit: cover;
+                                                }
+                                                if !sp.has_icon : Path {
+                                                    width: 20px;
+                                                    height: 20px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    commands: "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zM12 6c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6z";
+                                                    fill: M3.on-surface-variant;
+                                                }
+                                            }
                                             VerticalLayout {
                                                 alignment: center;
-                                                Text { text: sp.name; color: sp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; }
+                                                Text { text: sp.name; color: sp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
                                                 Text { text: sp.detail; color: M3.on-surface-variant; font-size: 11px; }
                                             }
                                         }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("shaderpacks", sp.name); } }
+                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("shaderpacks", sp.filename); } }
                                     }
                                 }
                             }
@@ -4369,6 +4644,7 @@ export component MainWindow inherits Window {
                             Text { text: root.show-dp-downloader ? Tr.t("Скачать датапаки (Modrinth / CurseForge)") : Tr.t("Датапаки (") + root.data-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
+                                M3Chip { text: Tr.t("Обновить"); clicked => { root.update-instance-assets("datapacks"); } }
                                 M3Chip { text: Tr.t("Папка datapacks"); clicked => { root.open-instance-subfolder("datapacks"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -4393,23 +4669,49 @@ export component MainWindow inherits Window {
                                 height: 100%;
                                 content-spacing: 8px;
                                 for dp in root.data-packs : Rectangle {
-                                    height: 54px;
-                                    border-radius: 14px;
+                                    height: 58px;
+                                    border-radius: 16px;
                                     background: M3.surface-low;
+                                    border-width: 1px;
+                                    border-color: dp.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
                                     HorizontalLayout {
                                         padding-left: 14px;
                                         padding-right: 14px;
                                         alignment: space-between;
                                         HorizontalLayout {
                                             spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: dp.enabled; toggled => { root.toggle-instance-asset("datapacks", dp.name); } }
+                                            M3Switch { y: (parent.height - self.height) / 2; checked: dp.enabled; toggled => { root.toggle-instance-asset("datapacks", dp.filename); } }
+                                            Rectangle {
+                                                width: 38px;
+                                                height: 38px;
+                                                y: (parent.height - self.height) / 2;
+                                                border-radius: 10px;
+                                                background: M3.surface-high;
+                                                border-width: 1px;
+                                                border-color: M3.outline-variant;
+                                                clip: true;
+                                                if dp.has_icon : Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: dp.icon;
+                                                    image-fit: cover;
+                                                }
+                                                if !dp.has_icon : Path {
+                                                    width: 20px;
+                                                    height: 20px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    commands: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-4H6v-2h12v2z";
+                                                    fill: M3.on-surface-variant;
+                                                }
+                                            }
                                             VerticalLayout {
                                                 alignment: center;
-                                                Text { text: dp.name; color: dp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; }
+                                                Text { text: dp.name; color: dp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
                                                 Text { text: dp.detail; color: M3.on-surface-variant; font-size: 11px; }
                                             }
                                         }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("datapacks", dp.name); } }
+                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("datapacks", dp.filename); } }
                                     }
                                 }
                             }
@@ -4693,8 +4995,8 @@ export component MainWindow inherits Window {
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("В буфер"); clicked => { root.copy-screenshot-to-clipboard(sc.name); } }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("screenshots", sc.name); } }
+                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("В буфер"); clicked => { root.copy-screenshot-to-clipboard(sc.filename); } }
+                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("screenshots", sc.filename); } }
                                     }
                                 }
                             }
@@ -5176,7 +5478,12 @@ export component MainWindow inherits Window {
                     border-color: M3.panel-border;
                     
 
-                    VerticalLayout {
+                    acc-drag-box := VerticalLayout {
+                        property <string> drag-acc-id: "";
+                        property <bool> drag-acc-active: false;
+                        property <int> drag-acc-current-idx: -1;
+                        property <int> drag-acc-slot-shift: 0;
+                        property <length> drag-acc-offset-y: 0px;
                         padding: 22px;
                         spacing: 12px;
                         Text { text: Tr.t("Управление аккаунтами"); color: M3.on-surface; font-size: 19px; font-weight: 800; }
@@ -5184,281 +5491,411 @@ export component MainWindow inherits Window {
                         M3ScrollView {
                             vertical-stretch: 1;
                             content-spacing: 8px;
-                            for acc in root.accounts : Rectangle {
-                                height: 76px;
-                                border-radius: 18px;
-                                background: acc.active ? M3.primary-container : M3.surface-low;
-                                border-width: (acc.active || acc.token_expired) ? 2px : 1px;
-                                border-color: acc.token_expired ? M3.error : (acc.active ? M3.primary : M3.outline-variant);
+                            for acc[acc-idx] in root.accounts : acc-card := Rectangle {
+                                property <bool> show-active: !acc-drag-box.drag-acc-active && acc.active;
+                                property <bool> show-inspected: !acc-drag-box.drag-acc-active && root.inspect-account-id == acc.id;
+                                property <bool> is-being-dragged: acc-drag-box.drag-acc-active && acc-drag-box.drag-acc-id == acc.id;
+                                height: 74px;
+                                background: transparent;
 
-                                HorizontalLayout {
-                                    padding: 14px;
-                                    spacing: 12px;
-                                    alignment: space-between;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: min(acc-nick.preferred-width, 160px);
-                                        alignment: center;
-                                        spacing: 3px;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            alignment: start;
-                                            acc-nick := Text { text: acc.username + (acc.active ? Tr.t(" (Активен)") : ""); color: acc.active ? M3.on-primary-container : M3.on-surface; font-size: 15px; font-weight: 700; min-width: 0px; overflow: elide; vertical-alignment: center; }
-                                            if acc.token_expired : Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                height: 20px;
-                                                border-radius: 10px;
-                                                background: M3.error;
-                                                HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    Text {
-                                                        text: Tr.t("Токен устарел");
-                                                        color: #FFFFFF;
-                                                        font-size: 10px;
-                                                        font-weight: 700;
-                                                        vertical-alignment: center;
+                                // Stationary TouchArea on outer slot so mouse-y tracks 1:1 without jitter
+                                acc-card-t := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                                    property <length> drag-start-y: 0px;
+                                    property <bool> did-drag: false;
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                            self.drag-start-y = self.mouse-y;
+                                            self.did-drag = false;
+                                            acc-drag-box.drag-acc-id = acc.id;
+                                            acc-drag-box.drag-acc-current-idx = acc-idx;
+                                            acc-drag-box.drag-acc-slot-shift = 0;
+                                            acc-drag-box.drag-acc-active = false;
+                                            acc-drag-box.drag-acc-offset-y = 0px;
+                                        } else if ev.kind == PointerEventKind.move && self.pressed && acc-drag-box.drag-acc-id != "" {
+                                            let step = acc-card.height + 8px;
+                                            let total-dy = self.mouse-y - self.drag-start-y;
+                                            if !self.did-drag && (total-dy <= -6px || total-dy >= 6px) {
+                                                self.did-drag = true;
+                                                acc-drag-box.drag-acc-active = true;
+                                            }
+                                            if acc-drag-box.drag-acc-active {
+                                                let rel-y = total-dy - acc-drag-box.drag-acc-slot-shift * step;
+                                                if rel-y <= -(step / 2) && acc-drag-box.drag-acc-current-idx > 0 {
+                                                    acc-drag-box.drag-acc-current-idx -= 1;
+                                                    acc-drag-box.drag-acc-slot-shift -= 1;
+                                                    root.move-account-order(acc-drag-box.drag-acc-id, -1);
+                                                    acc-drag-box.drag-acc-offset-y = total-dy - acc-drag-box.drag-acc-slot-shift * step;
+                                                } else if rel-y >= (step / 2) && acc-drag-box.drag-acc-current-idx < root.accounts.length - 1 {
+                                                    acc-drag-box.drag-acc-current-idx += 1;
+                                                    acc-drag-box.drag-acc-slot-shift += 1;
+                                                    root.move-account-order(acc-drag-box.drag-acc-id, 1);
+                                                    acc-drag-box.drag-acc-offset-y = total-dy - acc-drag-box.drag-acc-slot-shift * step;
+                                                } else {
+                                                    acc-drag-box.drag-acc-offset-y = clamp(rel-y, -(step * 0.65), step * 0.65);
+                                                }
+                                            }
+                                        } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                            acc-drag-box.drag-acc-active = false;
+                                            acc-drag-box.drag-acc-id = "";
+                                            acc-drag-box.drag-acc-current-idx = -1;
+                                            acc-drag-box.drag-acc-slot-shift = 0;
+                                            acc-drag-box.drag-acc-offset-y = 0px;
+                                        }
+                                    }
+                                    clicked => {
+                                        if !self.did-drag {
+                                            if root.inspect-account-id == acc.id {
+                                                root.select-account(acc.id);
+                                            } else {
+                                                root.inspect-account-id = acc.id;
+                                                root.inspect-account-index = acc-idx;
+                                                root.inspect-account-name = acc.username;
+                                                root.inspect-account-type = acc.account_type;
+                                                root.inspect-account-server = acc.server_url;
+                                                root.inspect-account-uuid = acc.uuid;
+                                                root.inspect-account-active = acc.active;
+                                                root.inspect-account-can-refresh = acc.can_refresh;
+                                                root.inspect-account-is-microsoft = acc.is_microsoft;
+                                                root.inspect-account-expired = acc.token_expired;
+                                                root.inspect-account-avatar = acc.avatar;
+                                            }
+                                        }
+                                        self.did-drag = false;
+                                    }
+                                    double-clicked => {
+                                        if !self.did-drag {
+                                            root.inspect-account-id = acc.id;
+                                            root.inspect-account-index = acc-idx;
+                                            root.inspect-account-name = acc.username;
+                                            root.inspect-account-type = acc.account_type;
+                                            root.inspect-account-server = acc.server_url;
+                                            root.inspect-account-uuid = acc.uuid;
+                                            root.inspect-account-active = acc.active;
+                                            root.inspect-account-can-refresh = acc.can_refresh;
+                                            root.inspect-account-is-microsoft = acc.is_microsoft;
+                                            root.inspect-account-expired = acc.token_expired;
+                                            root.inspect-account-avatar = acc.avatar;
+                                            root.select-account(acc.id);
+                                        }
+                                        self.did-drag = false;
+                                    }
+                                }
+
+                                // Visual card that glides 1:1 with the mouse while dragging
+                                Rectangle {
+                                    x: 0px;
+                                    y: acc-card.is-being-dragged ? acc-drag-box.drag-acc-offset-y : 0px;
+                                    width: 100%;
+                                    height: 100%;
+                                    border-radius: 18px * M3.radius-scale;
+                                    background: acc-card.is-being-dragged
+                                        ? M3.surface-highest
+                                        : (acc-card.show-active ? M3.primary-container : ((!acc-drag-box.drag-acc-active && acc-card-t.has-hover) ? M3.surface-high : M3.surface-low));
+                                    border-width: (acc-card.is-being-dragged || acc-card.show-active || acc.token_expired || acc-card.show-inspected) ? 2px : 1px;
+                                    border-color: acc-card.is-being-dragged
+                                        ? M3.primary
+                                        : (acc.token_expired ? M3.error : (acc-card.show-active || acc-card.show-inspected ? M3.primary : M3.outline-variant));
+                                    animate background, border-color { duration: 120ms; }
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 12px;
+                                        // Visual drag handle indicator
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            width: 22px;
+                                            height: 36px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 6px;
+                                            background: acc-card.is-being-dragged ? M3.primary.with-alpha(0.18) : transparent;
+                                            Text {
+                                                text: "⋮⋮";
+                                                color: acc-card.show-active ? M3.on-primary-container : M3.on-surface-variant;
+                                                opacity: (acc-card-t.has-hover || acc-card.is-being-dragged) ? 0.95 : 0.45;
+                                                font-size: 13px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        // Crisp Minecraft skin head avatar for every account
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            width: 42px;
+                                            height: 42px;
+                                            y: (parent.height - self.height) / 2;
+                                            border-radius: 10px;
+                                            background: M3.surface-high;
+                                            border-width: 1px;
+                                            border-color: acc-card.show-active ? M3.primary : M3.outline-variant;
+                                            clip: true;
+                                            Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: acc.avatar;
+                                                image-fit: cover;
+                                                image-rendering: pixelated;
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            alignment: center;
+                                            spacing: 3px;
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                Text { text: acc.username + (acc.active ? Tr.t(" (Активен)") : ""); color: acc-card.show-active ? M3.on-primary-container : M3.on-surface; font-size: 15px; font-weight: 700; min-width: 0px; overflow: elide; vertical-alignment: center; }
+                                                if acc.token_expired : Rectangle {
+                                                    y: (parent.height - self.height) / 2;
+                                                    height: 20px;
+                                                    border-radius: 10px;
+                                                    background: M3.error;
+                                                    HorizontalLayout {
+                                                        padding-left: 8px;
+                                                        padding-right: 8px;
+                                                        Text {
+                                                            text: Tr.t("Токен устарел");
+                                                            color: #FFFFFF;
+                                                            font-size: 10px;
+                                                            font-weight: 700;
+                                                            vertical-alignment: center;
+                                                        }
                                                     }
                                                 }
                                             }
+                                            Text { text: acc.account_type + " • " + acc.server_url + " • UUID: " + acc.uuid; color: acc-card.show-active ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; min-width: 0px; overflow: elide; }
                                         }
-                                        Text { text: acc.account_type + " • " + acc.server_url + " • UUID: " + acc.uuid; color: acc.active ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; min-width: 0px; overflow: elide; }
-                                    }
-                                    HorizontalLayout {
-                                        horizontal-stretch: 0;
-                                        alignment: end;
-                                        spacing: 6px;
-                                        if acc.is_microsoft : M3Chip {
-                                            horizontal-stretch: 0;
-                                            y: (parent.height - self.height) / 2;
-                                            text: Tr.t("Скины и плащи");
-                                            clicked => { root.open-skin-manager(acc.id); }
-                                        }
-                                        if acc.can_refresh : M3Chip { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: Tr.t("Обновить"); clicked => { root.refresh-account(acc.id); } }
-                                        if !acc.active : M3Chip { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: Tr.t("Выбрать"); clicked => { root.select-account(acc.id); } }
-                                        M3Chip { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.remove-account(acc.id); } }
                                     }
                                 }
                             }
+                        }
+
+                        // Add Account button underneath all accounts (opens modal)
+                        M3PrimaryButton {
+                            btn-height: 44px;
+                            text: Tr.t("Добавить аккаунт");
+                            svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+                            clicked => { root.show-add-account-modal = true; }
                         }
                     }
                 }
 
-                Rectangle {
-                    width: min(parent.width * 0.44, 448px);
+                // RIGHT ACCOUNT ACTIONS SIDEBAR (CLOSED BY DEFAULT, OPENS ON 1ST CLICK)
+                if root.inspect-account-id != "" : Rectangle {
+                    width: 272px;
                     background: M3.panel-bg;
                     border-radius: 26px;
                     border-width: 1px;
                     border-color: M3.panel-border;
-                    
 
                     M3ScrollView {
                         width: 100%;
                         height: 100%;
-                        content-padding: 22px;
-                        content-spacing: 12px;
+                        content-padding: 16px;
+                        content-spacing: 10px;
 
-                        Text { text: Tr.t("Добавить профиль"); color: M3.on-surface; font-size: 19px; font-weight: 800; }
+                        HorizontalLayout {
+                            alignment: end;
+                            M3Chip {
+                                text: "✕";
+                                clicked => { root.inspect-account-id = ""; }
+                            }
+                        }
 
-                        auth-grid := Rectangle {
-                            property <length> cell-w: max(0px, (self.width - 12px) / 3);
-                            height: auth-grid-layout.preferred-height;
-                            background: transparent;
+                        VerticalLayout {
+                            spacing: 8px;
+                            alignment: center;
 
                             Rectangle {
-                                x: mod(root.auth-method-idx, 3) * (auth-grid.cell-w + 6px);
-                                y: floor(root.auth-method-idx / 3) * 40px;
-                                width: auth-grid.cell-w;
-                                height: 34px;
-                                border-radius: 17px * M3.radius-scale;
-                                background: M3.primary-container;
-                                border-width: 1.5px;
-                                border-color: M3.primary;
-                                animate x, y, width { duration: M3.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-                            }
-
-                            auth-grid-layout := VerticalLayout {
-                                width: 100%;
-                                spacing: 6px;
-                                HorizontalLayout {
-                                    height: 34px;
-                                    spacing: 6px;
-                                    M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: Tr.t("Офлайн"); selected: root.auth-method-idx == 0; clicked => { root.auth-method-idx = 0; } }
-                                    M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Microsoft"; selected: root.auth-method-idx == 1; clicked => { root.auth-method-idx = 1; } }
-                                    M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Ely.by"; selected: root.auth-method-idx == 2; clicked => { root.auth-method-idx = 2; root.auth-server-url = "https://authserver.ely.by"; } }
-                                }
-                                HorizontalLayout {
-                                    height: 34px;
-                                    spacing: 6px;
-                                    M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "LittleSkin"; selected: root.auth-method-idx == 3; clicked => { root.auth-method-idx = 3; root.auth-server-url = "https://littleskin.cn/api/yggdrasil"; } }
-                                    M3Chip {
-                                        managed-pill: true;
-                                        keep-unselected-pill: true;
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        preferred-width: 0px;
-                                        text: Tr.t("Свой Yggdrasil");
-                                        selected: root.auth-method-idx == 4;
-                                        clicked => {
-                                            root.auth-method-idx = 4;
-                                            if root.auth-server-url == "https://authserver.ely.by" || root.auth-server-url == "https://littleskin.cn/api/yggdrasil" {
-                                                root.auth-server-url = "";
-                                            }
-                                        }
-                                    }
-                                    Rectangle { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; background: transparent; }
-                                }
-                            }
-                        }
-
-                        if root.auth-method-idx == 0 : VerticalLayout {
-                            spacing: 10px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                M3TextField { horizontal-stretch: 1; label: Tr.t("Никнейм"); text <=> root.auth-username; placeholder: "Player"; }
-                                VerticalLayout { alignment: end; M3Chip { text: Tr.t("Случайный"); clicked => { root.generate-random-nick(false); } } }
-                            }
-                            M3TextField { label: Tr.t("Свой UUID (необязательно)"); text <=> root.auth-custom-uuid; placeholder: Tr.t("Авто-генерация UUID v3"); }
-                            M3PrimaryButton { text: Tr.t("Добавить Offline аккаунт"); clicked => { root.add-offline-account(root.auth-username, root.auth-custom-uuid); } }
-                        }
-
-                        if root.auth-method-idx == 1 : VerticalLayout {
-                            spacing: 12px;
-                            Text { text: Tr.t("Официальный вход Microsoft / Xbox Live (Device Code). Токен автоматически обновляется при запуске игры."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
-                            M3PrimaryButton { text: Tr.t("Войти через Microsoft (Device Code)"); clicked => { root.start-microsoft-login(); } }
-                            if root.ms-user-code != "" : Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                width: 72px;
+                                height: 72px;
                                 border-radius: 18px;
-                                background: M3.primary-container;
-                                VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 8px;
+                                background: M3.surface-high;
+                                border-width: 2px;
+                                border-color: root.inspect-account-active ? M3.primary : M3.outline-variant;
+                                clip: true;
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.inspect-account-avatar;
+                                    image-fit: cover;
+                                    image-rendering: pixelated;
+                                }
+                            }
+
+                            Text {
+                                text: root.inspect-account-name;
+                                color: M3.on-surface;
+                                font-size: 16px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.inspect-account-type + " • " + root.inspect-account-server;
+                                color: M3.on-surface-variant;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                            if root.inspect-account-expired : HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 22px;
+                                    border-radius: 11px;
+                                    background: M3.error;
                                     HorizontalLayout {
-                                        spacing: 8px;
+                                        padding-left: 10px;
+                                        padding-right: 10px;
                                         Text {
-                                            horizontal-stretch: 0;
-                                            text: Tr.t("Код:");
-                                            color: M3.on-primary-container;
-                                            font-size: 18px;
-                                            font-weight: 800;
+                                            text: Tr.t("Токен устарел");
+                                            color: #FFFFFF;
+                                            font-size: 11px;
+                                            font-weight: 700;
                                             vertical-alignment: center;
                                         }
-                                        Rectangle {
-                                            horizontal-stretch: 1;
-                                            min-width: 140px;
-                                            height: 36px;
-                                            border-radius: 12px;
-                                            background: M3.surface-low.with-alpha(0.55);
-                                            border-width: 1px;
-                                            border-color: M3.on-primary-container.with-alpha(0.25);
-                                            ms-code-input := TextInput {
-                                                x: 10px;
-                                                width: max(0px, parent.width - 20px);
-                                                height: parent.height;
-                                                text: root.ms-user-code;
-                                                read-only: true;
-                                                color: M3.on-primary-container;
-                                                selection-background-color: M3.primary;
-                                                selection-foreground-color: M3.on-primary;
-                                                font-size: 18px;
-                                                font-weight: 800;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                        M3Chip {
-                                            horizontal-stretch: 0;
-                                            y: (parent.height - self.height) / 2;
-                                            text: Tr.t("Копировать");
-                                            clicked => {
-                                                ms-code-input.select-all();
-                                                ms-code-input.copy();
-                                                root.status-text = Tr.t("Код скопирован в буфер обмена: ") + root.ms-user-code;
-                                            }
-                                        }
                                     }
-                                    TextInput {
-                                        width: 100%;
-                                        height: 20px;
-                                        text: root.ms-verification-url;
-                                        read-only: true;
-                                        color: M3.on-primary-container;
-                                        selection-background-color: M3.primary;
-                                        selection-foreground-color: M3.on-primary;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                    }
-                                    Text { text: root.ms-device-code-info; color: M3.on-primary-container; font-size: 11px; wrap: word-wrap; }
                                 }
                             }
                         }
 
-                        if root.auth-method-idx == 2 || root.auth-method-idx == 3 || root.auth-method-idx == 4 : VerticalLayout {
-                            spacing: 10px;
-                            if root.auth-method-idx == 2 : Text { text: Tr.t("Интеграция Ely.by: ваши скины и плащи отображаются в одиночной игре и на серверах через authlib-injector или unmojang/Loki."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
-                            if root.auth-method-idx == 3 : Text { text: Tr.t("LittleSkin (littleskin.cn): вход через официальный Yggdrasil API с автоматической поддержкой скинов и плащей."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
-                            if root.auth-method-idx == 4 : VerticalLayout {
-                                spacing: 8px;
-                                M3TextField { label: Tr.t("URL сервера Yggdrasil / ALI"); text <=> root.auth-server-url; placeholder: "https://authserver.example.com"; }
+                        if !root.inspect-account-active : M3PrimaryButton {
+                            btn-height: 44px;
+                            text: Tr.t("Выбрать для игры");
+                            svg-path: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+                            clicked => { root.select-account(root.inspect-account-id); }
+                        }
 
-                                // Expandable Options tab (Login URL & Refresh URL for Freesm/Prism compatibility)
+                        if root.inspect-account-active : Rectangle {
+                            height: 40px;
+                            border-radius: 20px * M3.radius-scale;
+                            background: M3.primary-container;
+                            border-width: 1px;
+                            border-color: M3.primary;
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                Path {
+                                    width: 16px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    commands: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+                                    fill: M3.on-primary-container;
+                                }
+                                Text {
+                                    text: Tr.t("Активный аккаунт");
+                                    color: M3.on-primary-container;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: M3.outline-variant; }
+
+                        VerticalLayout {
+                            spacing: 4px;
+
+                            M3SidebarAction {
+                                text: root.inspect-account-is-microsoft ? Tr.t("Скины и плащи") : Tr.t("Сменить скин");
+                                svg-path: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+                                clicked => { root.open-skin-manager(root.inspect-account-id); }
+                            }
+
+                            if root.inspect-account-can-refresh : M3SidebarAction {
+                                text: Tr.t("Обновить токен");
+                                svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+                                clicked => { root.refresh-account(root.inspect-account-id); }
+                            }
+
+                            // Compact Move Up / Move Down flat sidebar buttons for accounts
+                            HorizontalLayout {
+                                spacing: 4px;
+
                                 Rectangle {
-                                    border-radius: 16px;
-                                    background: M3.surface-low;
-                                    border-width: 1px;
-                                    border-color: root.auth-show-options ? M3.primary : M3.outline-variant;
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 8px;
-                                        Rectangle {
-                                            height: 28px;
-                                            border-radius: 10px;
-                                            background: opt-hdr-t.has-hover ? M3.surface-high : transparent;
-                                            HorizontalLayout {
-                                                padding-left: 6px;
-                                                padding-right: 6px;
-                                                spacing: 8px;
-                                                alignment: space-between;
-                                                HorizontalLayout {
-                                                    spacing: 8px;
-                                                    Path {
-                                                        width: 16px;
-                                                        height: 16px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        commands: root.auth-show-options ? "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z" : "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z";
-                                                        fill: M3.primary;
-                                                    }
-                                                    Text {
-                                                        text: Tr.t("Опции");
-                                                        color: M3.on-surface;
-                                                        font-size: 13px;
-                                                        font-weight: 700;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                                Text {
-                                                    text: "Login URL / Refresh URL";
-                                                    color: M3.on-surface-variant;
-                                                    font-size: 11px;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
-                                            opt-hdr-t := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.auth-show-options = !root.auth-show-options; }
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: 14px * M3.radius-scale;
+                                    opacity: root.inspect-account-index > 0 ? 1.0 : 0.4;
+                                    background: (root.inspect-account-index > 0 && acc-up-t.has-hover) ? M3.surface-high : transparent;
+                                    animate background { duration: 120ms; }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 5px;
+                                        Path {
+                                            width: 16px;
+                                            height: 16px;
+                                            y: (parent.height - self.height) / 2;
+                                            commands: "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z";
+                                            fill: M3.on-surface-variant;
+                                        }
+                                        Text {
+                                            text: Tr.t("Выше");
+                                            color: M3.on-surface;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    acc-up-t := TouchArea {
+                                        mouse-cursor: root.inspect-account-index > 0 ? pointer : default;
+                                        clicked => {
+                                            if root.inspect-account-index > 0 && root.inspect-account-id != "" {
+                                                root.move-account-order(root.inspect-account-id, -1);
                                             }
                                         }
-                                        if root.auth-show-options : VerticalLayout {
-                                            spacing: 8px;
-                                            M3TextField { label: Tr.t("Login URL (необязательно)"); text <=> root.auth-custom-login-url; placeholder: "https://authserver.example.com/authserver/authenticate"; }
-                                            M3TextField { label: Tr.t("Refresh URL (необязательно)"); text <=> root.auth-custom-refresh-url; placeholder: "https://authserver.example.com/authserver/refresh"; }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: 14px * M3.radius-scale;
+                                    opacity: root.inspect-account-index >= 0 && root.inspect-account-index < root.accounts.length - 1 ? 1.0 : 0.4;
+                                    background: (root.inspect-account-index >= 0 && root.inspect-account-index < root.accounts.length - 1 && acc-dn-t.has-hover) ? M3.surface-high : transparent;
+                                    animate background { duration: 120ms; }
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 5px;
+                                        Path {
+                                            width: 16px;
+                                            height: 16px;
+                                            y: (parent.height - self.height) / 2;
+                                            commands: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z";
+                                            fill: M3.on-surface-variant;
+                                        }
+                                        Text {
+                                            text: Tr.t("Ниже");
+                                            color: M3.on-surface;
+                                            font-size: 12.5px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    acc-dn-t := TouchArea {
+                                        mouse-cursor: root.inspect-account-index >= 0 && root.inspect-account-index < root.accounts.length - 1 ? pointer : default;
+                                        clicked => {
+                                            if root.inspect-account-index >= 0 && root.inspect-account-index < root.accounts.length - 1 && root.inspect-account-id != "" {
+                                                root.move-account-order(root.inspect-account-id, 1);
+                                            }
                                         }
                                     }
                                 }
                             }
-                            M3TextField { label: Tr.t("Логин или E-mail"); text <=> root.auth-username; placeholder: Tr.t("Логин"); }
-                            M3TextField { label: Tr.t("Пароль"); text <=> root.auth-password; is-password: true; placeholder: Tr.t("Пароль"); }
-                            M3PrimaryButton {
-                                text: root.auth-method-idx == 2 ? Tr.t("Войти через Ely.by") : (root.auth-method-idx == 3 ? Tr.t("Войти через LittleSkin") : Tr.t("Войти через Yggdrasil"));
-                                clicked => { root.add-yggdrasil-account(root.auth-method-idx, root.auth-server-url, root.auth-username, root.auth-password, root.auth-custom-login-url, root.auth-custom-refresh-url); }
+
+                            M3SidebarAction {
+                                text: Tr.t("Удалить аккаунт");
+                                svg-path: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+                                danger: true;
+                                clicked => { root.remove-account(root.inspect-account-id); }
                             }
                         }
                     }
@@ -9518,14 +9955,14 @@ export component MainWindow inherits Window {
                     vertical-stretch: 0;
                     alignment: space-between;
                     Text {
-                        text: Tr.t("Скины и плащи • ") + root.skin-account-name + " (Microsoft)";
+                        text: (root.skin-modal-mode == 0 ? Tr.t("Скины и плащи • ") : (Tr.t("Сменить скин") + " • ")) + root.skin-account-name + " (" + root.skin-account-type-label + ")";
                         color: M3.on-surface;
                         font-size: 18px;
                         font-weight: 800;
                         vertical-alignment: center;
                     }
                     Text {
-                        text: root.skin-status-text;
+                        text: Tr.t(root.skin-status-text);
                         color: M3.primary;
                         font-size: 12px;
                         font-weight: 600;
@@ -9567,9 +10004,10 @@ export component MainWindow inherits Window {
                                     height: parent.height - 12px;
                                     source: root.skin-preview-image;
                                     image-fit: contain;
+                                    image-rendering: root.skin-preview-3d ? smooth : pixelated;
                                 }
 
-                                skin-3d-drag := TouchArea {
+                                if root.skin-preview-3d : TouchArea {
                                     width: 100%;
                                     height: 100%;
                                     mouse-cursor: self.pressed ? grabbing : grab;
@@ -9596,21 +10034,67 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                                // 3D / 2D view mode switcher pill
                                 Rectangle {
-                                    x: parent.width - self.width - 8px;
-                                    y: parent.height - self.height - 8px;
-                                    height: 20px;
-                                    border-radius: 10px;
-                                    background: M3.surface-high.with-alpha(0.85);
+                                    x: parent.width - 86px;
+                                    y: parent.height - 32px;
+                                    width: 78px;
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: M3.surface-high.with-alpha(0.92);
+                                    border-width: 1px;
+                                    border-color: M3.outline-variant;
+
                                     HorizontalLayout {
-                                        padding-left: 7px;
-                                        padding-right: 7px;
-                                        Text {
-                                            text: "3D • ↻";
-                                            color: M3.on-surface-variant;
-                                            font-size: 10px;
-                                            font-weight: 700;
-                                            vertical-alignment: center;
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: 10px;
+                                            background: root.skin-preview-3d ? M3.primary-container : transparent;
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "3D";
+                                                color: root.skin-preview-3d ? M3.on-primary-container : M3.on-surface-variant;
+                                                font-size: 10px;
+                                                font-weight: 800;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if !root.skin-preview-3d {
+                                                        root.skin-preview-3d = true;
+                                                        root.toggle-skin-preview-mode(true);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: 10px;
+                                            background: !root.skin-preview-3d ? M3.primary-container : transparent;
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "2D";
+                                                color: !root.skin-preview-3d ? M3.on-primary-container : M3.on-surface-variant;
+                                                font-size: 10px;
+                                                font-weight: 800;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    if root.skin-preview-3d {
+                                                        root.skin-preview-3d = false;
+                                                        root.toggle-skin-preview-mode(false);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -9644,8 +10128,8 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // Cape + Preview Elytra + Cape Selector + Pixel Cape Preview
-                            Rectangle {
+                            // Cape + Preview Elytra + Cape Selector + Pixel Cape Preview (Microsoft only)
+                            if root.skin-modal-mode == 0 : Rectangle {
                                 border-radius: 16px;
                                 background: M3.surface;
                                 border-width: 1px;
@@ -9693,7 +10177,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // RIGHT PANEL: Saved Skins Gallery (just like Screenshot 2!)
+                    // RIGHT PANEL: Saved Skins Gallery (MS & Offline) OR External Provider Info (Ely.by / LittleSkin / Yggdrasil)
                     Rectangle {
                         horizontal-stretch: 1;
                         background: M3.surface-low;
@@ -9701,14 +10185,91 @@ export component MainWindow inherits Window {
                         border-width: 1px;
                         border-color: M3.outline-variant;
 
-                        VerticalLayout {
+                        if root.skin-modal-mode == 2 : VerticalLayout {
+                            padding: 28px;
+                            spacing: 16px;
+                            alignment: center;
+
+                            Text {
+                                text: Tr.t("Смена скина на внешнем сайте");
+                                color: M3.on-surface;
+                                font-size: 19px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                text: Tr.t("Для этого аккаунта скины и плащи управляются напрямую на сайте провайдера. Откройте сайт, смените скин там, а затем нажмите «Обновить превью».");
+                                color: M3.on-surface-variant;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            if root.skin-external-site-url != "" : HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 15px;
+                                    background: M3.surface-high;
+                                    border-width: 1px;
+                                    border-color: M3.outline-variant;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        Text {
+                                            text: root.skin-external-site-url;
+                                            color: M3.primary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 10px;
+                                M3PrimaryButton {
+                                    btn-height: 42px;
+                                    text: Tr.t("Открыть сайт скинов");
+                                    svg-path: "M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z";
+                                    clicked => {
+                                        if root.skin-external-site-url != "" {
+                                            root.open-url(root.skin-external-site-url);
+                                        }
+                                    }
+                                }
+                                M3Chip {
+                                    y: (parent.height - self.height) / 2;
+                                    text: Tr.t("Обновить превью");
+                                    clicked => { root.refresh-external-skin(); }
+                                }
+                            }
+                        }
+
+                        if root.skin-modal-mode != 2 : VerticalLayout {
                             padding: 14px;
                             spacing: 10px;
-                            Text {
-                                text: Tr.t("Сохранённые скины (") + root.saved-skins.length + ")";
-                                color: M3.on-surface;
-                                font-size: 14px;
-                                font-weight: 700;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 8px;
+                                Text {
+                                    text: Tr.t("Сохранённые скины (") + root.saved-skins.length + ")";
+                                    color: M3.on-surface;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if root.skin-modal-mode == 1 : Text {
+                                    text: Tr.t("Скин для одиночной игры (локально)");
+                                    color: M3.primary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
                             }
 
                             skin-list-host := Rectangle {
@@ -9778,8 +10339,8 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // BOTTOM ACTION BAR (identical to Screenshot 2: Open Folder, Reset Skin, Import Input + URL/User/File, OK, Cancel!)
-                HorizontalLayout {
+                // BOTTOM ACTION BAR (MS & Offline: full bar; External: Close button)
+                if root.skin-modal-mode != 2 : HorizontalLayout {
                     height: 42px;
                     vertical-stretch: 0;
                     spacing: 6px;
@@ -9804,6 +10365,18 @@ export component MainWindow inherits Window {
                         clicked => { root.apply-ms-skin-cape(); }
                     }
                     M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Отмена"); clicked => { root.show-skin-modal = false; } }
+                }
+
+                if root.skin-modal-mode == 2 : HorizontalLayout {
+                    height: 42px;
+                    vertical-stretch: 0;
+                    alignment: end;
+                    M3PrimaryButton {
+                        btn-height: 36px;
+                        min-width: 110px;
+                        text: Tr.t("Закрыть");
+                        clicked => { root.show-skin-modal = false; }
+                    }
                 }
             }
         }
@@ -9948,6 +10521,259 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // ADD ACCOUNT MODAL
+    // ========================================================================
+    if root.show-add-account-modal : Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #000000.with-alpha(0.62);
+        TouchArea { clicked => { root.show-add-account-modal = false; } }
+
+        Rectangle {
+            width: min(parent.width - 64px, 500px);
+            height: min(parent.height - 64px, 560px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 26px;
+            background: M3.surface-low-solid;
+            border-width: 1px;
+            border-color: M3.outline-variant;
+            TouchArea {}
+
+            M3ScrollView {
+                width: 100%;
+                height: 100%;
+                content-padding: 22px;
+                content-spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    Text {
+                        text: Tr.t("Добавить аккаунт");
+                        color: M3.on-surface;
+                        font-size: 19px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    M3Chip {
+                        y: (parent.height - self.height) / 2;
+                        text: "✕";
+                        clicked => { root.show-add-account-modal = false; }
+                    }
+                }
+
+                auth-grid := Rectangle {
+                    property <length> cell-w: max(0px, (self.width - 12px) / 3);
+                    height: auth-grid-layout.preferred-height;
+                    background: transparent;
+
+                    Rectangle {
+                        x: mod(root.auth-method-idx, 3) * (auth-grid.cell-w + 6px);
+                        y: floor(root.auth-method-idx / 3) * 40px;
+                        width: auth-grid.cell-w;
+                        height: 34px;
+                        border-radius: 17px * M3.radius-scale;
+                        background: M3.primary-container;
+                        border-width: 1.5px;
+                        border-color: M3.primary;
+                        animate x, y, width { duration: M3.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                    }
+
+                    auth-grid-layout := VerticalLayout {
+                        width: 100%;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            height: 34px;
+                            spacing: 6px;
+                            M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: Tr.t("Офлайн"); selected: root.auth-method-idx == 0; clicked => { root.auth-method-idx = 0; } }
+                            M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Microsoft"; selected: root.auth-method-idx == 1; clicked => { root.auth-method-idx = 1; } }
+                            M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "Ely.by"; selected: root.auth-method-idx == 2; clicked => { root.auth-method-idx = 2; root.auth-server-url = "https://authserver.ely.by"; } }
+                        }
+                        HorizontalLayout {
+                            height: 34px;
+                            spacing: 6px;
+                            M3Chip { managed-pill: true; keep-unselected-pill: true; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: "LittleSkin"; selected: root.auth-method-idx == 3; clicked => { root.auth-method-idx = 3; root.auth-server-url = "https://littleskin.cn/api/yggdrasil"; } }
+                            M3Chip {
+                                managed-pill: true;
+                                keep-unselected-pill: true;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                text: Tr.t("Свой Yggdrasil");
+                                selected: root.auth-method-idx == 4;
+                                clicked => {
+                                    root.auth-method-idx = 4;
+                                    if root.auth-server-url == "https://authserver.ely.by" || root.auth-server-url == "https://littleskin.cn/api/yggdrasil" {
+                                        root.auth-server-url = "";
+                                    }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; background: transparent; }
+                        }
+                    }
+                }
+
+                if root.auth-method-idx == 0 : VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        M3TextField { horizontal-stretch: 1; label: Tr.t("Никнейм"); text <=> root.auth-username; placeholder: "Player"; }
+                        VerticalLayout { alignment: end; M3Chip { text: Tr.t("Случайный"); clicked => { root.generate-random-nick(false); } } }
+                    }
+                    M3TextField { label: Tr.t("Свой UUID (необязательно)"); text <=> root.auth-custom-uuid; placeholder: Tr.t("Авто-генерация UUID v3"); }
+                    M3PrimaryButton {
+                        text: Tr.t("Добавить Offline аккаунт");
+                        clicked => {
+                            root.add-offline-account(root.auth-username, root.auth-custom-uuid);
+                            root.show-add-account-modal = false;
+                        }
+                    }
+                }
+
+                if root.auth-method-idx == 1 : VerticalLayout {
+                    spacing: 12px;
+                    Text { text: Tr.t("Официальный вход Microsoft / Xbox Live (Device Code). Токен автоматически обновляется при запуске игры."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                    M3PrimaryButton { text: Tr.t("Войти через Microsoft (Device Code)"); clicked => { root.start-microsoft-login(); } }
+                    if root.ms-user-code != "" : Rectangle {
+                        border-radius: 18px;
+                        background: M3.primary-container;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 0;
+                                    text: Tr.t("Код:");
+                                    color: M3.on-primary-container;
+                                    font-size: 18px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 140px;
+                                    height: 36px;
+                                    border-radius: 12px;
+                                    background: M3.surface-low.with-alpha(0.55);
+                                    border-width: 1px;
+                                    border-color: M3.on-primary-container.with-alpha(0.25);
+                                    ms-code-input := TextInput {
+                                        x: 10px;
+                                        width: max(0px, parent.width - 20px);
+                                        height: parent.height;
+                                        text: root.ms-user-code;
+                                        read-only: true;
+                                        color: M3.on-primary-container;
+                                        selection-background-color: M3.primary;
+                                        selection-foreground-color: M3.on-primary;
+                                        font-size: 18px;
+                                        font-weight: 800;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                M3Chip {
+                                    horizontal-stretch: 0;
+                                    y: (parent.height - self.height) / 2;
+                                    text: Tr.t("Копировать");
+                                    clicked => {
+                                        ms-code-input.select-all();
+                                        ms-code-input.copy();
+                                        root.status-text = Tr.t("Код скопирован в буфер обмена: ") + root.ms-user-code;
+                                    }
+                                }
+                            }
+                            TextInput {
+                                width: 100%;
+                                height: 20px;
+                                text: root.ms-verification-url;
+                                read-only: true;
+                                color: M3.on-primary-container;
+                                selection-background-color: M3.primary;
+                                selection-foreground-color: M3.on-primary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Text { text: root.ms-device-code-info; color: M3.on-primary-container; font-size: 11px; wrap: word-wrap; }
+                        }
+                    }
+                }
+
+                if root.auth-method-idx == 2 || root.auth-method-idx == 3 || root.auth-method-idx == 4 : VerticalLayout {
+                    spacing: 10px;
+                    if root.auth-method-idx == 2 : Text { text: Tr.t("Интеграция Ely.by: ваши скины и плащи отображаются в одиночной игре и на серверах через authlib-injector или unmojang/Loki."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                    if root.auth-method-idx == 3 : Text { text: Tr.t("LittleSkin (littleskin.cn): вход через официальный Yggdrasil API с автоматической поддержкой скинов и плащей."); color: M3.on-surface-variant; font-size: 12px; wrap: word-wrap; }
+                    if root.auth-method-idx == 4 : VerticalLayout {
+                        spacing: 8px;
+                        M3TextField { label: Tr.t("URL сервера Yggdrasil / ALI"); text <=> root.auth-server-url; placeholder: "https://authserver.example.com"; }
+
+                        // Expandable Options tab (Login URL & Refresh URL for Freesm/Prism compatibility)
+                        Rectangle {
+                            border-radius: 16px;
+                            background: M3.surface-low;
+                            border-width: 1px;
+                            border-color: root.auth-show-options ? M3.primary : M3.outline-variant;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                Rectangle {
+                                    height: 28px;
+                                    border-radius: 10px;
+                                    background: opt-hdr-t.has-hover ? M3.surface-high : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        spacing: 8px;
+                                        alignment: space-between;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Path {
+                                                width: 16px;
+                                                height: 16px;
+                                                y: (parent.height - self.height) / 2;
+                                                commands: root.auth-show-options ? "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z" : "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z";
+                                                fill: M3.primary;
+                                            }
+                                            Text {
+                                                text: Tr.t("Опции");
+                                                color: M3.on-surface;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Login URL / Refresh URL";
+                                            color: M3.on-surface-variant;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    opt-hdr-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.auth-show-options = !root.auth-show-options; }
+                                    }
+                                }
+                                if root.auth-show-options : VerticalLayout {
+                                    spacing: 8px;
+                                    M3TextField { label: Tr.t("Login URL (необязательно)"); text <=> root.auth-custom-login-url; placeholder: "https://authserver.example.com/authserver/authenticate"; }
+                                    M3TextField { label: Tr.t("Refresh URL (необязательно)"); text <=> root.auth-custom-refresh-url; placeholder: "https://authserver.example.com/authserver/refresh"; }
+                                }
+                            }
+                        }
+                    }
+                    M3TextField { label: Tr.t("Логин или E-mail"); text <=> root.auth-username; placeholder: Tr.t("Логин"); }
+                    M3TextField { label: Tr.t("Пароль"); text <=> root.auth-password; is-password: true; placeholder: Tr.t("Пароль"); }
+                    M3PrimaryButton {
+                        text: root.auth-method-idx == 2 ? Tr.t("Войти через Ely.by") : (root.auth-method-idx == 3 ? Tr.t("Войти через LittleSkin") : Tr.t("Войти через Yggdrasil"));
+                        clicked => { root.add-yggdrasil-account(root.auth-method-idx, root.auth-server-url, root.auth-username, root.auth-password, root.auth-custom-login-url, root.auth-custom-refresh-url); }
                     }
                 }
             }

@@ -49,7 +49,7 @@ chmod +x "${OUT_DIR}/axylauncher"
 
 # Package into a native macOS .app bundle as well
 APP_VERSION="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
-APP_VERSION="${APP_VERSION:-0.5.0}"
+APP_VERSION="${APP_VERSION:-0.5.1}"
 
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"

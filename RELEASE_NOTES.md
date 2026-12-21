@@ -1,35 +1,39 @@
-## AxyLauncher v0.5.0 — What's New
+## AxyLauncher v0.5.1 — What's New
 
 ### New Features
-- **Interactive 3D Skin Viewer**: Pure-Rust 3D Minecraft skin renderer (Classic & Slim models, outer armor/hat/sleeve layers, directional lighting, ground shadow) with smooth 360° mouse drag rotation and double-click camera reset.
-- **"What's New" Post-Update Modal**: Automatically opens once on the first launch after updating, letting you scroll through the full release history all the way back to `v0.1.0` in your selected UI language (can be disabled in **Settings → Launcher** or via **Don't show again**).
-- **GitHub Releases in News → Launcher**: The **News → Launcher** tab automatically fetches and displays all AxyLauncher releases from GitHub with localized EN/RU changelogs.
-- **Automatic Linux Package-Manager Updates**: Auto-detects distro family via `/etc/os-release` (`pacman` for Arch/CachyOS/EndeavourOS/Manjaro, `apt`/`dpkg` for Debian/Ubuntu/Mint/Pop!_OS, `dnf`/`rpm` for Fedora/Nobara/RHEL, `zypper` for openSUSE), downloads the matching architecture package (`.pacman`, `.deb`, `.rpm`), installs via graphical `pkexec` (with terminal `sudo` fallback), and relaunches automatically.
-- **Background Token Refresh & Expired Session Indicators**: Automatically refreshes all online account tokens (Microsoft, Ely.by, LittleSkin, Custom Yggdrasil) in the background on startup and displays a clear **Token expired** badge in both the top header pill and the Accounts menu when re-authentication is needed.
-- **Sun ↔ Moon Morph Animation**: Smooth geometric morphing animation on the theme toggle button.
+- **Smooth 1:1 Drag-to-Reorder & Move Up/Down Controls**: Drag instances and accounts smoothly across any number of slots in either direction with `grab`/`grabbing` hand cursors, clean selection fade-out while dragging, and subtle **Move Up / Move Down** actions in both the Instance and Account sidebars.
+- **Redesigned Accounts Tab**: Cleaner account cards with Minecraft skin head avatars (Microsoft, Ely.by, LittleSkin, Custom Yggdrasil, and Offline), a collapsible right-hand Account Actions Sidebar (1st click opens actions, 2nd click or double-click selects as active game account), and a dedicated **Add Account** modal dialog.
+- **Universal Skin Manager + Offline Singleplayer Skins + 3D/2D Toggle**:
+  - **Change Skin** button is now available for **all** account types.
+  - **Offline accounts** get full skin management (gallery, URL/player/file import, Classic/Slim model, reset) that automatically applies the chosen skin in Minecraft singleplayer via a lightweight local resource pack (`AxyLauncher_OfflineSkin.zip`).
+  - **Ely.by / LittleSkin / Custom Yggdrasil** accounts display their live 3D/2D skin preview with a 1-click **Open Skins Website** button and **Refresh Preview**.
+  - Added a **`3D | 2D`** view mode toggle inside the Skin Viewer.
+- **Unified Resource Packs, Shaders & Data Packs Tabs + Asset Icons**:
+  - Resource Packs, Shader Packs, and Data Packs now match the Mods tab: folders and file extensions (`.zip`, `.jar`, `.disabled`) are hidden, and each tab includes a Modrinth **Update** button.
+  - Added real icons for installed **Mods, Resource Packs, Shader Packs, and Data Packs** (extracted directly from `.jar`/`.zip` metadata/`pack.png` with background Modrinth SHA-1 icon fetching and disk caching for packs without embedded icons).
 
-### Improvements & Fixes
-- **Titlebar Polish**: Enlarged window caption buttons (`minimize` / `maximize` / `close`), aligned titlebar edges cleanly with the toolbar and panels, and refined app icon & title proportions.
-- **Accounts List Layout**: Long account UUIDs now elide cleanly before shrinking action buttons (`Skins & Capes`, `Refresh`, `Select`, `Delete`).
-- **Imported Instances Cleanup**: Imported/migrated instances now behave and display identically to regular instances (no hardcoded `"Импорт"` group or `"Мигрировано"` status).
-- **Self-Updater Architecture Matching & macOS Signing**: Asset matching now selects the exact CPU architecture (`x86_64`/`amd64` vs `aarch64`/`arm64`), macOS DMG self-updates use `ditto` to preserve Apple Silicon code signatures, and CI builds both macOS ARM64 & Intel x86_64 in a single job.
-- **Duplicate Vanilla Label Fix**: Fixed `Vanilla Vanilla` appearing in the instance details panel.
+### Fixes & Improvements
+- **3D Skin Viewer Overhaul**: Fixed inverted face winding/drag rotation, enabled double-sided rendering for 2nd-layer 3D skin overlays (hat, jacket, sleeves, pants), normalized UVs for HD skins (`128×128`+), and fixed the `3D` badge positioning.
+- **Skin Head Avatars Everywhere**: Replaced generic user icons in the top-right header pill and Accounts list with live pixelated Minecraft skin head avatars.
+- **Complete 9-Language Translations**: Added full translations across all 9 supported languages for all new UI labels and skin manager status messages.
 
 ---
 
-## AxyLauncher v0.5.0 — Что нового
+## AxyLauncher v0.5.1 — Что нового
 
 ### Новые возможности
-- **Интерактивный 3D-просмотрщик скинов**: нативный 3D-рендерер скинов Minecraft на чистом Rust (модели Classic и Slim, второй слой шляпы/одежды, направленное освещение, мягкая тень) с вращением на 360° мышкой и сбросом камеры по двойному клику.
-- **Окно «Что нового» после обновления**: автоматически открывается при первом запуске после обновления лаунчера и позволяет пролистать историю изменений всех версий вплоть до `v0.1.0` на выбранном языке интерфейса (можно отключить в **Настройки → Лаунчер** или кнопкой **«Больше не показывать»**).
-- **Релизы с GitHub во вкладке «Новости → Лаунчер»**: вкладка новостей лаунчера автоматически подтягивает все релизы AxyLauncher с GitHub на нужном языке (RU/EN).
-- **Автообновление через пакетный менеджер Linux**: автоматическое определение семейства дистрибутива через `/etc/os-release` (`pacman` для Arch/CachyOS/EndeavourOS/Manjaro, `apt`/`dpkg` для Debian/Ubuntu/Mint/Pop!_OS, `dnf`/`rpm` для Fedora/Nobara/RHEL, `zypper` для openSUSE), загрузка пакета нужной архитектуры (`.pacman`, `.deb`, `.rpm`), установка через графический `pkexec` (с fallback на терминал + `sudo`) и автоматический перезапуск.
-- **Фоновое обновление токенов и индикатор истечения сессии**: при каждом запуске лаунчер в фоне обновляет токены всех онлайн-аккаунтов (Microsoft, Ely.by, LittleSkin, Custom Yggdrasil) и показывает заметный бейдж **«Токен устарел»** в верхней шапке и в меню аккаунтов, если требуется повторный вход.
-- **Морфинг-анимация Солнце ↔ Луна**: плавное превращение иконки на кнопке переключения темы.
+- **Плавное перетаскивание 1:1 и кнопки «Выше / Ниже»**: инстансы и аккаунты можно плавно перетягивать за мышкой на любое количество позиций вверх и вниз (с курсором руки `grab`/`grabbing` и скрытием выделения на время перетаскивания), а также перемещать кнопками **«Выше / Ниже»** в боковых панелях.
+- **Обновлённая вкладка аккаунтов**: чистые карточки с аватарками голов скинов (Microsoft, Ely.by, LittleSkin, Custom Yggdrasil и Offline), правая боковая панель действий (закрыта по умолчанию: 1-й клик открывает панель, 2-й клик или двойной клик выбирает аккаунт как игровой) и отдельное модальное окно **«Добавить аккаунт»** по кнопке снизу.
+- **Менеджер скинов для всех аккаунтов + Офлайн-скины + переключатель `3D | 2D`**:
+  - Кнопка смены скина теперь доступна для **всех** типов аккаунтов.
+  - Для **Offline-аккаунтов** добавлен полноценный выбор скина (галерея, импорт по URL/нику/файлу, модель Classic/Slim, сброс) с автоматическим отображением скина в одиночной игре через встроенный локальный ресурспак (`AxyLauncher_OfflineSkin.zip`).
+  - Для **Ely.by / LittleSkin / своего Yggdrasil** показывается 3D/2D предпросмотр текущего скина, кнопка **«Открыть сайт скинов»** и **«Обновить превью»**.
+  - В окне просмотра скина добавлен переключатель **`3D | 2D`**.
+- **Единый вид вкладок Ресурспаки / Шейдеры / Датапаки и иконки ассетов**:
+  - В ресурспаках, шейдерах и датапаках скрыты папки и расширения файлов (`.zip`, `.jar`, `.disabled`), а также добавлена кнопка **«Обновить»** через Modrinth API.
+  - Добавлены иконки для установленных **модов, ресурспаков, шейдеров и датапаков** (мгновенное извлечение встроенных иконок из `.jar`/`.zip` + фоновая подгрузка и кэширование недостающих иконок с Modrinth по SHA-1).
 
-### Улучшения и исправления
-- **Доработка заголовка окна**: увеличены кнопки управления окном (свернуть / развернуть / закрыть), выровнены отступы заголовка и кнопок по краям панелей, улучшены пропорции иконки и текста `AxyLauncher`.
-- **Вёрстка списка аккаунтов**: длинная строка с UUID теперь аккуратно обрезается многоточием, не сжимая кнопки действий (`Скины и плащи`, `Обновить`, `Выбрать`, `Удалить`).
-- **Очистка импортированных сборок**: импортированные/мигрированные сборки больше не получают группу `"Импорт"` и статус `"Мигрировано"` — они выглядят и работают как обычные сборки (уже существующие автоматически очищаются при запуске).
-- **Учёт архитектуры в автообновлении и подпись macOS**: подбор файлов релиза теперь учитывает архитектуру процессора (`x86_64`/`amd64` vs `aarch64`/`arm64`), самообновление на macOS использует `ditto` для сохранения подписи Apple Silicon, а CI собирает обе macOS-версии в одной джобе.
-- **Исправление дубля `Vanilla Vanilla`** в боковой панели информации о сборке.
+### Исправления и улучшения
+- **Полное исправление 3D-просмотрщика скинов**: исправлено направление вращения мышкой и нормали граней, добавлен рендер второго слоя 3D-скинов (шляпа, куртка, рукава, штаны) и корректная поддержка HD-скинов (`128×128`+), исправлено расположение бейджа в окне скина.
+- **Аватарки скинов в шапке и списке аккаунтов**: вместо стандартных иконок теперь отображаются головы скинов игроков для всех платформ.
+- **Полные переводы на 9 языков**: переведены все новые элементы интерфейса и статусные сообщения менеджера скинов.

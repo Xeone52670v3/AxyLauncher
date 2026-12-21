@@ -801,15 +801,21 @@ struct Vert {
     v: f32,
 }
 
+#[derive(Clone, Copy)]
+struct Tri {
+    verts: [Vert; 3],
+    double_sided: bool,
+}
+
 fn rotate_point(p: Vec3, cy: f32, sy: f32, cp: f32, sp: f32) -> Vec3 {
     // Center around model midpoint (0, 16, 0)
     let x = p.x;
     let y = p.y - 16.0;
     let z = p.z;
-    // Rotate around Y (yaw)
+    // Rotate around Y (yaw): positive yaw turns +Z (front) toward +X (right on screen)
     let x1 = x * cy + z * sy;
     let z1 = -x * sy + z * cy;
-    // Rotate around X (pitch)
+    // Rotate around X (pitch): positive pitch tilts +Y (head) toward camera (+Z) and moves +Z down (-Y)
     let y2 = y * cp - z1 * sp;
     let z2 = y * sp + z1 * cp;
     Vec3::new(x1, y2, z2)
@@ -857,10 +863,11 @@ fn build_placeholder_skin_rgba() -> image::RgbaImage {
     img
 }
 
-/// Add a standard Minecraft textured cuboid (`u, v, uw, uh, ud` in skin pixels).
+/// Add a standard Minecraft textured cuboid (`u, v, uw, uh, ud` in logical 64x64 or 64x32 skin units).
+/// Winding order is counter-clockwise when viewed from OUTSIDE so face normals always point outward.
 #[allow(clippy::too_many_arguments)]
 fn push_mc_box(
-    tris: &mut Vec<[Vert; 3]>,
+    tris: &mut Vec<Tri>,
     x0: f32,
     y0: f32,
     z0: f32,
@@ -872,22 +879,31 @@ fn push_mc_box(
     uw: f32,
     uh: f32,
     ud: f32,
-    tex_w: f32,
-    tex_h: f32,
+    logical_w: f32,
+    logical_h: f32,
     mirror_x: bool,
+    double_sided: bool,
 ) {
+    // p0=top-left, p1=top-right, p2=bottom-right, p3=bottom-left when looking AT the face from outside.
+    // CCW winding from outside: (p0, p3, p2) and (p0, p2, p1) -> normal points OUTWARD!
     let mut quad = |p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u0: f32, v0: f32, u1: f32, v1: f32| {
         let (ua, ub) = if mirror_x { (u1, u0) } else { (u0, u1) };
-        let va = v0 / tex_h;
-        let vb = v1 / tex_h;
-        let ua = ua / tex_w;
-        let ub = ub / tex_w;
+        let va = v0 / logical_h;
+        let vb = v1 / logical_h;
+        let ua = ua / logical_w;
+        let ub = ub / logical_w;
         let a = Vert { pos: p0, u: ua, v: va };
         let b = Vert { pos: p1, u: ub, v: va };
         let c = Vert { pos: p2, u: ub, v: vb };
         let d = Vert { pos: p3, u: ua, v: vb };
-        tris.push([a, b, c]);
-        tris.push([a, c, d]);
+        tris.push(Tri {
+            verts: [a, d, c],
+            double_sided,
+        });
+        tris.push(Tri {
+            verts: [a, c, b],
+            double_sided,
+        });
     };
 
     // Front (+Z): (u + d, v + d, w, h)
@@ -912,7 +928,7 @@ fn push_mc_box(
         u + ud + uw + ud + uw,
         v + ud + uh,
     );
-    // Right (-X): (u, v + d, d, h)
+    // Right (-X, character's right side): (u, v + d, d, h)
     quad(
         Vec3::new(x0, y1, z0),
         Vec3::new(x0, y1, z1),
@@ -923,7 +939,7 @@ fn push_mc_box(
         u + ud,
         v + ud + uh,
     );
-    // Left (+X): (u + d + w, v + d, d, h)
+    // Left (+X, character's left side): (u + d + w, v + d, d, h)
     quad(
         Vec3::new(x1, y1, z1),
         Vec3::new(x1, y1, z0),
@@ -958,7 +974,7 @@ fn push_mc_box(
     );
 }
 
-/// Render an interactive 3D Minecraft skin preview (with outer armor/hat/sleeve layers and directional lighting).
+/// Render an interactive 3D Minecraft skin preview (supports 64x64, legacy 64x32, HD skins, and 2nd-layer 3D textures).
 pub fn render_skin_3d(
     png_path: Option<&Path>,
     slim: bool,
@@ -973,37 +989,51 @@ pub fn render_skin_3d(
         .filter(|im| im.width() >= 64 && im.height() >= 32)
         .unwrap_or_else(build_placeholder_skin_rgba);
 
+    render_skin_3d_rgba(&rgba, slim, yaw_deg, pitch_deg, width, height)
+}
+
+fn render_skin_3d_rgba(
+    rgba: &image::RgbaImage,
+    slim: bool,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    width: u32,
+    height: u32,
+) -> Image {
+    // Support both standard 64x64 / 64x32 and HD skins (128x128, 256x256, etc.)
+    let is_square_modern = rgba.height() >= rgba.width();
+    let logical_w = 64.0_f32;
+    let logical_h = if is_square_modern { 64.0_f32 } else { 32.0_f32 };
     let tex_w = rgba.width() as f32;
     let tex_h = rgba.height() as f32;
-    let is_64x64 = rgba.height() >= 64;
     let arm_w = if slim { 3.0 } else { 4.0 };
 
-    let mut tris: Vec<[Vert; 3]> = Vec::with_capacity(180);
+    let mut tris: Vec<Tri> = Vec::with_capacity(180);
 
-    // Base body parts
-    push_mc_box(&mut tris, -4.0, 24.0, -4.0, 4.0, 32.0, 4.0, 0.0, 0.0, 8.0, 8.0, 8.0, tex_w, tex_h, false); // Head
-    push_mc_box(&mut tris, -4.0, 12.0, -2.0, 4.0, 24.0, 2.0, 16.0, 16.0, 8.0, 12.0, 4.0, tex_w, tex_h, false); // Torso
-    push_mc_box(&mut tris, -4.0 - arm_w, 12.0, -2.0, -4.0, 24.0, 2.0, 40.0, 16.0, arm_w, 12.0, 4.0, tex_w, tex_h, false); // Right Arm
-    push_mc_box(&mut tris, -4.0, 0.0, -2.0, 0.0, 12.0, 2.0, 0.0, 16.0, 4.0, 12.0, 4.0, tex_w, tex_h, false); // Right Leg
+    // Base body parts (single-sided outward normals)
+    push_mc_box(&mut tris, -4.0, 24.0, -4.0, 4.0, 32.0, 4.0, 0.0, 0.0, 8.0, 8.0, 8.0, logical_w, logical_h, false, false); // Head
+    push_mc_box(&mut tris, -4.0, 12.0, -2.0, 4.0, 24.0, 2.0, 16.0, 16.0, 8.0, 12.0, 4.0, logical_w, logical_h, false, false); // Torso
+    push_mc_box(&mut tris, -4.0 - arm_w, 12.0, -2.0, -4.0, 24.0, 2.0, 40.0, 16.0, arm_w, 12.0, 4.0, logical_w, logical_h, false, false); // Right Arm
+    push_mc_box(&mut tris, -4.0, 0.0, -2.0, 0.0, 12.0, 2.0, 0.0, 16.0, 4.0, 12.0, 4.0, logical_w, logical_h, false, false); // Right Leg
 
-    if is_64x64 {
-        push_mc_box(&mut tris, 4.0, 12.0, -2.0, 4.0 + arm_w, 24.0, 2.0, 32.0, 48.0, arm_w, 12.0, 4.0, tex_w, tex_h, false); // Left Arm
-        push_mc_box(&mut tris, 0.0, 0.0, -2.0, 4.0, 12.0, 2.0, 16.0, 48.0, 4.0, 12.0, 4.0, tex_w, tex_h, false); // Left Leg
+    if is_square_modern {
+        push_mc_box(&mut tris, 4.0, 12.0, -2.0, 4.0 + arm_w, 24.0, 2.0, 32.0, 48.0, arm_w, 12.0, 4.0, logical_w, logical_h, false, false); // Left Arm
+        push_mc_box(&mut tris, 0.0, 0.0, -2.0, 4.0, 12.0, 2.0, 16.0, 48.0, 4.0, 12.0, 4.0, logical_w, logical_h, false, false); // Left Leg
     } else {
-        push_mc_box(&mut tris, 4.0, 12.0, -2.0, 4.0 + arm_w, 24.0, 2.0, 40.0, 16.0, arm_w, 12.0, 4.0, tex_w, tex_h, true);
-        push_mc_box(&mut tris, 0.0, 0.0, -2.0, 4.0, 12.0, 2.0, 0.0, 16.0, 4.0, 12.0, 4.0, tex_w, tex_h, true);
+        push_mc_box(&mut tris, 4.0, 12.0, -2.0, 4.0 + arm_w, 24.0, 2.0, 40.0, 16.0, arm_w, 12.0, 4.0, logical_w, logical_h, true, false);
+        push_mc_box(&mut tris, 0.0, 0.0, -2.0, 4.0, 12.0, 2.0, 0.0, 16.0, 4.0, 12.0, 4.0, logical_w, logical_h, true, false);
     }
 
-    // Outer 2nd layers (Hat always present; Jacket/Sleeves/Pants on 64x64)
+    // Outer 2nd layers (double-sided so volumetric hair, hats, headphones, jackets, sleeves look truly 3D!)
     let o_head = 0.5;
-    push_mc_box(&mut tris, -4.0 - o_head, 24.0 - o_head, -4.0 - o_head, 4.0 + o_head, 32.0 + o_head, 4.0 + o_head, 32.0, 0.0, 8.0, 8.0, 8.0, tex_w, tex_h, false);
-    if is_64x64 {
-        let o = 0.3;
-        push_mc_box(&mut tris, -4.0 - o, 12.0 - o, -2.0 - o, 4.0 + o, 24.0 + o, 2.0 + o, 16.0, 32.0, 8.0, 12.0, 4.0, tex_w, tex_h, false);
-        push_mc_box(&mut tris, -4.0 - arm_w - o, 12.0 - o, -2.0 - o, -4.0 + o, 24.0 + o, 2.0 + o, 40.0, 32.0, arm_w, 12.0, 4.0, tex_w, tex_h, false);
-        push_mc_box(&mut tris, 4.0 - o, 12.0 - o, -2.0 - o, 4.0 + arm_w + o, 24.0 + o, 2.0 + o, 48.0, 48.0, arm_w, 12.0, 4.0, tex_w, tex_h, false);
-        push_mc_box(&mut tris, -4.0 - o, 0.0 - o, -2.0 - o, 0.0 + o, 12.0 + o, 2.0 + o, 0.0, 32.0, 4.0, 12.0, 4.0, tex_w, tex_h, false);
-        push_mc_box(&mut tris, 0.0 - o, 0.0 - o, -2.0 - o, 4.0 + o, 12.0 + o, 2.0 + o, 0.0, 48.0, 4.0, 12.0, 4.0, tex_w, tex_h, false);
+    push_mc_box(&mut tris, -4.0 - o_head, 24.0 - o_head, -4.0 - o_head, 4.0 + o_head, 32.0 + o_head, 4.0 + o_head, 32.0, 0.0, 8.0, 8.0, 8.0, logical_w, logical_h, false, true);
+    if is_square_modern {
+        let o = 0.28;
+        push_mc_box(&mut tris, -4.0 - o, 12.0 - o, -2.0 - o, 4.0 + o, 24.0 + o, 2.0 + o, 16.0, 32.0, 8.0, 12.0, 4.0, logical_w, logical_h, false, true);
+        push_mc_box(&mut tris, -4.0 - arm_w - o, 12.0 - o, -2.0 - o, -4.0 + o, 24.0 + o, 2.0 + o, 40.0, 32.0, arm_w, 12.0, 4.0, logical_w, logical_h, false, true);
+        push_mc_box(&mut tris, 4.0 - o, 12.0 - o, -2.0 - o, 4.0 + arm_w + o, 24.0 + o, 2.0 + o, 48.0, 48.0, arm_w, 12.0, 4.0, logical_w, logical_h, false, true);
+        push_mc_box(&mut tris, -4.0 - o, 0.0 - o, -2.0 - o, 0.0 + o, 12.0 + o, 2.0 + o, 0.0, 32.0, 4.0, 12.0, 4.0, logical_w, logical_h, false, true);
+        push_mc_box(&mut tris, 0.0 - o, 0.0 - o, -2.0 - o, 4.0 + o, 12.0 + o, 2.0 + o, 0.0, 48.0, 4.0, 12.0, 4.0, logical_w, logical_h, false, true);
     }
 
     let w = width.max(64);
@@ -1014,7 +1044,7 @@ pub fn render_skin_3d(
 
     // Subtle soft ground shadow ellipse
     let sh_cx = w as f32 * 0.5;
-    let sh_cy = h as f32 * 0.87;
+    let sh_cy = h as f32 * 0.88;
     let sh_rx = w as f32 * 0.24;
     let sh_ry = h as f32 * 0.05;
     for y in ((sh_cy - sh_ry).max(0.0) as u32)..=((sh_cy + sh_ry).min((h - 1) as f32) as u32) {
@@ -1043,15 +1073,19 @@ pub fn render_skin_3d(
     let th_u32 = rgba.height();
 
     for tri in &tris {
-        let p0 = rotate_point(tri[0].pos, cy, sy, cp, sp);
-        let p1 = rotate_point(tri[1].pos, cy, sy, cp, sp);
-        let p2 = rotate_point(tri[2].pos, cy, sy, cp, sp);
+        let p0 = rotate_point(tri.verts[0].pos, cy, sy, cp, sp);
+        let p1 = rotate_point(tri.verts[1].pos, cy, sy, cp, sp);
+        let p2 = rotate_point(tri.verts[2].pos, cy, sy, cp, sp);
 
-        let normal = p1.sub(p0).cross(p2.sub(p0)).normalize();
-        // Backface cull in camera space (camera looks toward -Z from +cam_dist)
+        let mut normal = p1.sub(p0).cross(p2.sub(p0)).normalize();
         let to_cam = Vec3::new(-p0.x, -p0.y, cam_dist - p0.z);
-        if normal.dot(to_cam) <= 0.0 {
-            continue;
+        let facing = normal.dot(to_cam);
+        if facing <= 0.0 {
+            if tri.double_sided {
+                normal = Vec3::new(-normal.x, -normal.y, -normal.z);
+            } else {
+                continue;
+            }
         }
 
         let shade = (0.76 + 0.28 * normal.dot(light_dir).max(0.0)).min(1.06);
@@ -1078,12 +1112,12 @@ pub fn render_skin_3d(
         }
         let inv_denom = 1.0 / denom;
 
-        let u0_z = tri[0].u * inv_z0;
-        let v0_z = tri[0].v * inv_z0;
-        let u1_z = tri[1].u * inv_z1;
-        let v1_z = tri[1].v * inv_z1;
-        let u2_z = tri[2].u * inv_z2;
-        let v2_z = tri[2].v * inv_z2;
+        let u0_z = tri.verts[0].u * inv_z0;
+        let v0_z = tri.verts[0].v * inv_z0;
+        let u1_z = tri.verts[1].u * inv_z1;
+        let v1_z = tri.verts[1].v * inv_z1;
+        let u2_z = tri.verts[2].u * inv_z2;
+        let v2_z = tri.verts[2].v * inv_z2;
 
         for py in min_y..=max_y {
             let fy = py as f32 + 0.5;
@@ -1124,6 +1158,322 @@ pub fn render_skin_3d(
     Image::from_rgba8(dst)
 }
 
+/// Render a crisp Minecraft player head avatar (base face + 2nd-layer hat overlay) from a skin PNG.
+pub fn render_skin_head_avatar(png_path: Option<&Path>, size: u32) -> Image {
+    let rgba = png_path
+        .and_then(|p| image::open(p).ok())
+        .map(|im| im.to_rgba8())
+        .filter(|im| im.width() >= 64 && im.height() >= 32)
+        .unwrap_or_else(build_placeholder_skin_rgba);
+
+    let is_square = rgba.height() >= rgba.width();
+    let sx = rgba.width() / 64;
+    let sy = if is_square {
+        rgba.height() / 64
+    } else {
+        rgba.height() / 32
+    };
+    let sx = sx.max(1);
+    let sy = sy.max(1);
+
+    let out_sz = size.max(16);
+    let mut dst = SharedPixelBuffer::<Rgba8Pixel>::new(out_sz, out_sz);
+    let px = dst.make_mut_slice();
+
+    for y in 0..out_sz {
+        for x in 0..out_sz {
+            let fx = (x * 8 * sx) / out_sz;
+            let fy = (y * 8 * sy) / out_sz;
+            let base = rgba
+                .get_pixel((8 * sx + fx).min(rgba.width() - 1), (8 * sy + fy).min(rgba.height() - 1))
+                .0;
+            let hat = rgba
+                .get_pixel((40 * sx + fx).min(rgba.width() - 1), (8 * sy + fy).min(rgba.height() - 1))
+                .0;
+            let out = if hat[3] >= 24 {
+                let a = hat[3] as f32 / 255.0;
+                let inv = 1.0 - a;
+                Rgba8Pixel::new(
+                    (hat[0] as f32 * a + base[0] as f32 * inv) as u8,
+                    (hat[1] as f32 * a + base[1] as f32 * inv) as u8,
+                    (hat[2] as f32 * a + base[2] as f32 * inv) as u8,
+                    255,
+                )
+            } else {
+                Rgba8Pixel::new(base[0], base[1], base[2], 255)
+            };
+            px[(y * out_sz + x) as usize] = out;
+        }
+    }
+
+    Image::from_rgba8(dst)
+}
+
+async fn download_skin_from_profile_url(
+    http: &reqwest::Client,
+    profile_url: &str,
+    dest: &Path,
+) -> Result<()> {
+    let resp = http
+        .get(profile_url)
+        .send()
+        .await?
+        .error_for_status()?;
+    let json: serde_json::Value = resp.json().await?;
+    let props = json["properties"]
+        .as_array()
+        .ok_or_else(|| anyhow!("No properties in profile"))?;
+    let tex_b64 = props
+        .iter()
+        .find(|p| p["name"].as_str() == Some("textures"))
+        .and_then(|p| p["value"].as_str())
+        .ok_or_else(|| anyhow!("No textures property"))?;
+    let decoded = base64_decode(tex_b64).ok_or_else(|| anyhow!("Invalid base64 textures"))?;
+    let tex_json: serde_json::Value = serde_json::from_slice(&decoded)?;
+    let skin_url = tex_json["textures"]["SKIN"]["url"]
+        .as_str()
+        .ok_or_else(|| anyhow!("No SKIN url in textures"))?;
+    let bytes = http.get(skin_url).send().await?.error_for_status()?.bytes().await?;
+    if let Some(parent) = dest.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    tokio::fs::write(dest, &bytes).await?;
+    Ok(())
+}
+
+/// Download and cache a player's skin PNG for avatar rendering across ALL account platforms
+/// (Microsoft, Ely.by, LittleSkin, Custom Yggdrasil, Offline).
+pub async fn fetch_account_avatar_skin(
+    http: &reqwest::Client,
+    acc: &crate::models::Account,
+    dest: &Path,
+) -> Result<()> {
+    use crate::models::AccountType;
+    let uuid_clean = acc.uuid.replace('-', "");
+    match acc.account_type {
+        AccountType::Microsoft => {
+            let url = format!(
+                "https://sessionserver.mojang.com/session/minecraft/profile/{}",
+                uuid_clean
+            );
+            download_skin_from_profile_url(http, &url, dest).await
+        }
+        AccountType::ElyBy => {
+            let tex_url = format!("https://skinsystem.ely.by/textures/{}", acc.username.trim());
+            if let Ok(resp) = http.get(&tex_url).send().await {
+                if let Ok(ok_resp) = resp.error_for_status() {
+                    if let Ok(json) = ok_resp.json::<serde_json::Value>().await {
+                        if let Some(skin_url) = json["SKIN"]["url"].as_str() {
+                            let bytes = http
+                                .get(skin_url)
+                                .send()
+                                .await?
+                                .error_for_status()?
+                                .bytes()
+                                .await?;
+                            if let Some(parent) = dest.parent() {
+                                let _ = tokio::fs::create_dir_all(parent).await;
+                            }
+                            tokio::fs::write(dest, &bytes).await?;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            let fallback = format!(
+                "https://authserver.ely.by/session/minecraft/profile/{}",
+                uuid_clean
+            );
+            download_skin_from_profile_url(http, &fallback, dest).await
+        }
+        AccountType::LittleSkin | AccountType::CustomYggdrasil => {
+            let base = acc
+                .auth_server_url
+                .as_deref()
+                .unwrap_or("https://littleskin.cn/api/yggdrasil")
+                .trim_end_matches('/');
+            let url = format!("{}/sessionserver/session/minecraft/profile/{}", base, uuid_clean);
+            download_skin_from_profile_url(http, &url, dest).await
+        }
+        AccountType::Offline => {
+            if let Some(custom_path) = acc.offline_skin_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                let p = Path::new(custom_path);
+                if p.is_file() {
+                    if let Some(parent) = dest.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
+                    }
+                    if p != dest {
+                        tokio::fs::copy(p, dest).await?;
+                    }
+                    return Ok(());
+                }
+            }
+            // Best-effort lookup by username: Mojang first, then Ely.by
+            let mojang_user = format!(
+                "https://api.mojang.com/users/profiles/minecraft/{}",
+                acc.username.trim()
+            );
+            if let Ok(resp) = http.get(&mojang_user).send().await {
+                if let Ok(ok_resp) = resp.error_for_status() {
+                    if let Ok(json) = ok_resp.json::<serde_json::Value>().await {
+                        if let Some(id) = json["id"].as_str() {
+                            let prof_url = format!(
+                                "https://sessionserver.mojang.com/session/minecraft/profile/{}",
+                                id
+                            );
+                            if download_skin_from_profile_url(http, &prof_url, dest)
+                                .await
+                                .is_ok()
+                            {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+            let ely_url = format!("https://skinsystem.ely.by/textures/{}", acc.username.trim());
+            let resp = http.get(&ely_url).send().await?.error_for_status()?;
+            let json: serde_json::Value = resp.json().await?;
+            let skin_url = json["SKIN"]["url"]
+                .as_str()
+                .ok_or_else(|| anyhow!("No skin found for offline user"))?;
+            let bytes = http
+                .get(skin_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            if let Some(parent) = dest.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            tokio::fs::write(dest, &bytes).await?;
+            Ok(())
+        }
+    }
+}
+
+/// Synchronize a lightweight local resource pack (`AxyLauncher_OfflineSkin.zip`) inside
+/// `<instance_mc_dir>/resourcepacks/` and enable/disable it in `options.txt` so that
+/// custom Offline skins are actually visible in Minecraft singleplayer across all versions.
+pub fn sync_offline_skin_resourcepack(
+    instance_mc_dir: &Path,
+    skin_png_path: Option<&Path>,
+) -> Result<()> {
+    const PACK_FILE: &str = "AxyLauncher_OfflineSkin.zip";
+    const PACK_ENTRY: &str = "file/AxyLauncher_OfflineSkin.zip";
+
+    let rp_dir = instance_mc_dir.join("resourcepacks");
+    let pack_path = rp_dir.join(PACK_FILE);
+    let options_path = instance_mc_dir.join("options.txt");
+
+    let active_skin = skin_png_path.filter(|p| p.is_file());
+
+    if let Some(skin_p) = active_skin {
+        let skin_bytes = std::fs::read(skin_p)?;
+        std::fs::create_dir_all(&rp_dir)?;
+
+        let file = std::fs::File::create(&pack_path)?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+
+        let mcmeta = r#"{
+  "pack": {
+    "pack_format": 34,
+    "supported_formats": [1, 99],
+    "description": "AxyLauncher Offline Skin"
+  }
+}"#;
+        zip.start_file("pack.mcmeta", opts)?;
+        std::io::Write::write_all(&mut zip, mcmeta.as_bytes())?;
+
+        let legacy_paths = [
+            "assets/minecraft/textures/entity/steve.png",
+            "assets/minecraft/textures/entity/alex.png",
+        ];
+        for entry in legacy_paths {
+            zip.start_file(entry, opts)?;
+            std::io::Write::write_all(&mut zip, &skin_bytes)?;
+        }
+
+        let default_names = [
+            "steve", "alex", "ari", "efe", "kai", "makena", "noor", "sunny", "zuri",
+        ];
+        for variant in ["wide", "slim"] {
+            for name in default_names {
+                let entry = format!(
+                    "assets/minecraft/textures/entity/player/{}/{}.png",
+                    variant, name
+                );
+                zip.start_file(entry, opts)?;
+                std::io::Write::write_all(&mut zip, &skin_bytes)?;
+            }
+        }
+        zip.finish()?;
+
+        // Enable pack in options.txt
+        let mut lines: Vec<String> = if options_path.is_file() {
+            std::fs::read_to_string(&options_path)
+                .unwrap_or_default()
+                .lines()
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut found = false;
+        for line in &mut lines {
+            if let Some(rest) = line.strip_prefix("resourcePacks:") {
+                found = true;
+                let mut packs: Vec<String> =
+                    serde_json::from_str(rest.trim()).unwrap_or_else(|_| vec!["vanilla".to_string()]);
+                if !packs.iter().any(|p| p == PACK_ENTRY) {
+                    packs.push(PACK_ENTRY.to_string());
+                }
+                if let Ok(json) = serde_json::to_string(&packs) {
+                    *line = format!("resourcePacks:{}", json);
+                }
+                break;
+            }
+        }
+        if !found {
+            lines.push(format!("resourcePacks:[\"vanilla\",\"{}\"]", PACK_ENTRY));
+        }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        std::fs::write(&options_path, out)?;
+    } else {
+        if pack_path.exists() {
+            let _ = std::fs::remove_file(&pack_path);
+        }
+        if options_path.is_file() {
+            if let Ok(content) = std::fs::read_to_string(&options_path) {
+                if content.contains(PACK_ENTRY) {
+                    let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
+                    for line in &mut lines {
+                        if let Some(rest) = line.strip_prefix("resourcePacks:") {
+                            if let Ok(mut packs) = serde_json::from_str::<Vec<String>>(rest.trim()) {
+                                packs.retain(|p| p != PACK_ENTRY);
+                                if let Ok(json) = serde_json::to_string(&packs) {
+                                    *line = format!("resourcePacks:{}", json);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    let mut out = lines.join("\n");
+                    out.push('\n');
+                    let _ = std::fs::write(&options_path, out);
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,5 +1487,39 @@ mod tests {
         let img_slim = render_skin_3d(None, true, -145.0, -15.0, 128, 128);
         assert_eq!(img_slim.size().width, 128);
         assert_eq!(img_slim.size().height, 128);
+    }
+
+    #[test]
+    fn front_face_normals_point_outward_and_second_layer_renders() {
+        let mut tris = Vec::new();
+        push_mc_box(
+            &mut tris, -4.0, 24.0, -4.0, 4.0, 32.0, 4.0, 0.0, 0.0, 8.0, 8.0, 8.0, 64.0, 64.0,
+            false, false,
+        );
+        // First triangle is on the Front (+Z) face; its normal must point +Z (outward)!
+        let n = tris[0].verts[1]
+            .pos
+            .sub(tris[0].verts[0].pos)
+            .cross(tris[0].verts[2].pos.sub(tris[0].verts[0].pos))
+            .normalize();
+        assert!(n.z > 0.99, "Front face normal should point +Z, got {:?}", n.z);
+
+        // Build a 128x128 HD skin with bright green on the 2nd-layer Hat front (logical 40..48, 8..16 -> HD 80..96, 16..32)
+        let mut hd = image::RgbaImage::from_pixel(128, 128, image::Rgba([0, 0, 0, 0]));
+        for y in 16..32 {
+            for x in 16..32 {
+                hd.put_pixel(x, y, image::Rgba([200, 160, 130, 255])); // base face
+            }
+            for x in 80..96 {
+                hd.put_pixel(x, y, image::Rgba([0, 255, 0, 255])); // 2nd layer hat front
+            }
+        }
+        let img = render_skin_3d_rgba(&hd, false, 0.0, 0.0, 128, 128);
+        let buf = img.to_rgba8().unwrap();
+        let has_green_hat = buf
+            .as_slice()
+            .iter()
+            .any(|p| p.a == 255 && p.g > 180 && p.r < 40 && p.b < 40);
+        assert!(has_green_hat, "2nd-layer 3D hat pixels must be rendered in front of base face");
     }
 }

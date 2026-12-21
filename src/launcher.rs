@@ -614,6 +614,8 @@ where
         auth_server_url: None,
         auth_login_url: None,
         auth_refresh_url: None,
+        offline_skin_path: None,
+        offline_skin_slim: false,
     };
     let _ = launch_instance_internal(
         meta,
@@ -766,6 +768,26 @@ where
     let instance_root = instances_dir.join(&instance.id);
     let instance_dir = instance_root.join(".minecraft");
     tokio::fs::create_dir_all(&instance_dir).await?;
+
+    if !prepare_only {
+        let offline_skin_opt = if account.account_type == AccountType::Offline {
+            account
+                .offline_skin_path
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+        } else {
+            None
+        };
+        if let Err(e) =
+            crate::skins::sync_offline_skin_resourcepack(&instance_dir, offline_skin_opt.as_deref())
+        {
+            log_cb(format!("[Offline Skin] Warning: {}", e));
+        } else if offline_skin_opt.is_some() {
+            log_cb("[Offline Skin] Applied local offline skin resource pack for singleplayer.".to_string());
+        }
+    }
 
     // ========================================================================
     // HORIZON (NATIVE MINECRAFT ON RUST — `horizon-rust/horizon`)

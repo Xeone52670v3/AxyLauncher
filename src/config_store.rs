@@ -284,6 +284,8 @@ mod tests {
             auth_server_url: None,
             auth_login_url: None,
             auth_refresh_url: None,
+            offline_skin_path: None,
+            offline_skin_slim: false,
         });
 
         save_config_to(&dir, &cfg);
