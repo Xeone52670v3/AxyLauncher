@@ -338,6 +338,7 @@ export struct UiAccount {
     active: bool,
     can_refresh: bool,
     is_microsoft: bool,
+    token_expired: bool,
 }
 
 export struct UiColorSwatch {
@@ -2024,6 +2025,9 @@ export component MainWindow inherits Window {
     in-out property <bool> skin-is-slim: false;
     in-out property <bool> skin-preview-elytra: false;
     in-out property <image> skin-preview-image;
+    in-out property <float> skin-3d-yaw: 25.0;
+    in-out property <float> skin-3d-pitch: 10.0;
+    callback rotate-skin-3d(float, float);
     in-out property <image> cape-preview-image;
     in-out property <string> selected-skin-path: "";
     in-out property <[UiSkinEntry]> saved-skins: [];
@@ -2182,6 +2186,7 @@ export component MainWindow inherits Window {
     // Accounts state
     in-out property <[UiAccount]> accounts: [];
     in-out property <string> active-account-name: "Player";
+    in-out property <bool> active-account-expired: false;
     in-out property <string> active-account-type: "Offline";
     in-out property <string> active-account-uuid: "";
 
@@ -2219,7 +2224,7 @@ export component MainWindow inherits Window {
 
     // === ALL FREESMLAUNCHER GLOBAL SETTINGS (EXACT 8 SIDEBAR PAGES + SUBTABS) ===
     in-out property <int> settings-subtab: 0; // 0=Лаунчер, 1=Minecraft, 2=Java, 3=Язык, 4=Прокси, 5=Внешние инструменты, 6=API, 7=О программе
-    in-out property <string> app-version: "0.4.3";
+    in-out property <string> app-version: "0.5.0";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
     in-out property <bool> show-instance-context-menu: false;
@@ -2852,9 +2857,13 @@ export component MainWindow inherits Window {
                         height: 38px;
                         y: (parent.height - self.height) / 2;
                         border-radius: 19px;
-                        background: root.active-tab == 1 ? M3.primary-container : (acc-t.has-hover ? M3.surface-highest : M3.surface-high);
-                        border-width: 1px;
-                        border-color: root.active-tab == 1 ? M3.primary : M3.outline-variant;
+                        background: root.active-account-expired
+                            ? (acc-t.has-hover ? M3.error-container : M3.error-container.with-alpha(0.85))
+                            : (root.active-tab == 1 ? M3.primary-container : (acc-t.has-hover ? M3.surface-highest : M3.surface-high));
+                        border-width: root.active-account-expired ? 1.5px : 1px;
+                        border-color: root.active-account-expired
+                            ? M3.error
+                            : (root.active-tab == 1 ? M3.primary : M3.outline-variant);
 
                         HorizontalLayout {
                             padding-left: 8px;
@@ -2867,25 +2876,45 @@ export component MainWindow inherits Window {
                                 height: 24px;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 12px;
-                                background: M3.primary;
+                                background: root.active-account-expired ? M3.error : M3.primary;
                                 Path {
                                     width: 14px;
                                     height: 14px;
                                     x: 5px;
                                     y: 5px;
-                                    commands: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
-                                    fill: M3.on-primary;
+                                    commands: root.active-account-expired
+                                        ? "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"
+                                        : "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+                                    fill: root.active-account-expired ? #FFFFFF : M3.on-primary;
                                 }
                             }
 
                             Text {
                                 max-width: 180px;
                                 text: root.active-account-type != "" ? root.active-account-name + " (" + root.active-account-type + ")" : root.active-account-name;
-                                color: root.active-tab == 1 ? M3.on-primary-container : M3.on-surface;
+                                color: root.active-account-expired ? M3.error : (root.active-tab == 1 ? M3.on-primary-container : M3.on-surface);
                                 font-size: 12px;
                                 font-weight: 700;
                                 vertical-alignment: center;
                                 overflow: elide;
+                            }
+
+                            if root.active-account-expired : Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: M3.error;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text {
+                                        text: Tr.t("Токен устарел");
+                                        color: #FFFFFF;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
                         }
 
@@ -5153,29 +5182,55 @@ export component MainWindow inherits Window {
                                 height: 76px;
                                 border-radius: 18px;
                                 background: acc.active ? M3.primary-container : M3.surface-low;
-                                border-width: acc.active ? 2px : 1px;
-                                border-color: acc.active ? M3.primary : M3.outline-variant;
+                                border-width: (acc.active || acc.token_expired) ? 2px : 1px;
+                                border-color: acc.token_expired ? M3.error : (acc.active ? M3.primary : M3.outline-variant);
 
                                 HorizontalLayout {
                                     padding: 14px;
+                                    spacing: 12px;
                                     alignment: space-between;
                                     VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: min(acc-nick.preferred-width, 160px);
                                         alignment: center;
                                         spacing: 3px;
-                                        Text { text: acc.username + (acc.active ? Tr.t(" (Активен)") : ""); color: acc.active ? M3.on-primary-container : M3.on-surface; font-size: 15px; font-weight: 700; }
-                                        Text { text: acc.account_type + " • " + acc.server_url + " • UUID: " + acc.uuid; color: acc.active ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: start;
+                                            acc-nick := Text { text: acc.username + (acc.active ? Tr.t(" (Активен)") : ""); color: acc.active ? M3.on-primary-container : M3.on-surface; font-size: 15px; font-weight: 700; min-width: 0px; overflow: elide; vertical-alignment: center; }
+                                            if acc.token_expired : Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: M3.error;
+                                                HorizontalLayout {
+                                                    padding-left: 8px;
+                                                    padding-right: 8px;
+                                                    Text {
+                                                        text: Tr.t("Токен устарел");
+                                                        color: #FFFFFF;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text { text: acc.account_type + " • " + acc.server_url + " • UUID: " + acc.uuid; color: acc.active ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; min-width: 0px; overflow: elide; }
                                     }
                                     HorizontalLayout {
-                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        alignment: end;
                                         spacing: 6px;
                                         if acc.is_microsoft : M3Chip {
+                                            horizontal-stretch: 0;
                                             y: (parent.height - self.height) / 2;
                                             text: Tr.t("Скины и плащи");
                                             clicked => { root.open-skin-manager(acc.id); }
                                         }
-                                        if acc.can_refresh : M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Обновить"); clicked => { root.refresh-account(acc.id); } }
-                                        if !acc.active : M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Выбрать"); clicked => { root.select-account(acc.id); } }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.remove-account(acc.id); } }
+                                        if acc.can_refresh : M3Chip { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: Tr.t("Обновить"); clicked => { root.refresh-account(acc.id); } }
+                                        if !acc.active : M3Chip { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: Tr.t("Выбрать"); clicked => { root.select-account(acc.id); } }
+                                        M3Chip { horizontal-stretch: 0; y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.remove-account(acc.id); } }
                                     }
                                 }
                             }
@@ -9492,22 +9547,68 @@ export component MainWindow inherits Window {
                             content-padding: 14px;
                             content-spacing: 10px;
 
-                            // Crisp Nearest-Neighbor Front + Back Skin Preview
+                            // Interactive 3D Minecraft Skin Preview (drag to rotate 360°, double-click to reset)
                             Rectangle {
-                                height: 196px;
+                                height: 236px;
                                 border-radius: 16px;
                                 background: M3.bg;
                                 border-width: 1px;
                                 border-color: M3.outline-variant;
+                                clip: true;
 
                                 Image {
-                                    x: 10px;
-                                    y: 10px;
-                                    width: parent.width - 20px;
-                                    height: parent.height - 20px;
+                                    x: 6px;
+                                    y: 6px;
+                                    width: parent.width - 12px;
+                                    height: parent.height - 12px;
                                     source: root.skin-preview-image;
                                     image-fit: contain;
-                                    image-rendering: pixelated;
+                                }
+
+                                skin-3d-drag := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: self.pressed ? grabbing : grab;
+                                    property <length> last-x: 0px;
+                                    property <length> last-y: 0px;
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                            self.last-x = self.mouse-x;
+                                            self.last-y = self.mouse-y;
+                                        } else if ev.kind == PointerEventKind.move && self.pressed {
+                                            let dx = (self.mouse-x - self.last-x) / 1px;
+                                            let dy = (self.mouse-y - self.last-y) / 1px;
+                                            self.last-x = self.mouse-x;
+                                            self.last-y = self.mouse-y;
+                                            root.skin-3d-yaw = root.skin-3d-yaw + dx * 0.9;
+                                            root.skin-3d-pitch = max(-55.0, min(55.0, root.skin-3d-pitch + dy * 0.6));
+                                            root.rotate-skin-3d(root.skin-3d-yaw, root.skin-3d-pitch);
+                                        }
+                                    }
+                                    double-clicked => {
+                                        root.skin-3d-yaw = 25.0;
+                                        root.skin-3d-pitch = 10.0;
+                                        root.rotate-skin-3d(25.0, 10.0);
+                                    }
+                                }
+
+                                Rectangle {
+                                    x: parent.width - self.width - 8px;
+                                    y: parent.height - self.height - 8px;
+                                    height: 20px;
+                                    border-radius: 10px;
+                                    background: M3.surface-high.with-alpha(0.85);
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: "3D • ↻";
+                                            color: M3.on-surface-variant;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
 

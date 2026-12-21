@@ -755,3 +755,387 @@ pub fn render_placeholder_cape(preview_elytra: bool) -> Image {
         Image::from_rgba8(dst)
     }
 }
+
+// ============================================================================
+// PURE-RUST 3D MINECRAFT SKIN RENDERER (XMCL / skinview3d style)
+// ============================================================================
+
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+impl Vec3 {
+    fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+    fn cross(self, o: Self) -> Self {
+        Self::new(
+            self.y * o.z - self.z * o.y,
+            self.z * o.x - self.x * o.z,
+            self.x * o.y - self.y * o.x,
+        )
+    }
+    fn dot(self, o: Self) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+    fn normalize(self) -> Self {
+        let len = (self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
+        if len > 1e-6 {
+            Self::new(self.x / len, self.y / len, self.z / len)
+        } else {
+            Self::new(0.0, 0.0, 1.0)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Vert {
+    pos: Vec3,
+    u: f32,
+    v: f32,
+}
+
+fn rotate_point(p: Vec3, cy: f32, sy: f32, cp: f32, sp: f32) -> Vec3 {
+    // Center around model midpoint (0, 16, 0)
+    let x = p.x;
+    let y = p.y - 16.0;
+    let z = p.z;
+    // Rotate around Y (yaw)
+    let x1 = x * cy + z * sy;
+    let z1 = -x * sy + z * cy;
+    // Rotate around X (pitch)
+    let y2 = y * cp - z1 * sp;
+    let z2 = y * sp + z1 * cp;
+    Vec3::new(x1, y2, z2)
+}
+
+fn build_placeholder_skin_rgba() -> image::RgbaImage {
+    let mut img = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+    let mut fill = |x0: u32, y0: u32, w: u32, h: u32, c: [u8; 4]| {
+        for y in y0..(y0 + h).min(64) {
+            for x in x0..(x0 + w).min(64) {
+                img.put_pixel(x, y, image::Rgba(c));
+            }
+        }
+    };
+    let skin = [214, 174, 144, 255];
+    let hair = [62, 42, 30, 255];
+    let shirt = [44, 152, 166, 255];
+    let pants = [54, 66, 134, 255];
+    let shoes = [76, 76, 82, 255];
+
+    // Head (0,0, 8x8x8)
+    fill(0, 0, 32, 16, skin);
+    fill(8, 0, 8, 8, hair); // top
+    fill(8, 8, 8, 2, hair); // front hairline
+    fill(0, 8, 8, 3, hair); // right hair
+    fill(16, 8, 8, 3, hair); // left hair
+    fill(24, 8, 8, 8, hair); // back hair
+    // Eyes
+    fill(9, 11, 1, 1, [245, 245, 248, 255]);
+    fill(10, 11, 1, 1, [66, 98, 178, 255]);
+    fill(13, 11, 1, 1, [66, 98, 178, 255]);
+    fill(14, 11, 1, 1, [245, 245, 248, 255]);
+    // Torso (16,16, 8x12x4)
+    fill(16, 16, 24, 16, shirt);
+    // Arms (40,16 & 32,48)
+    fill(40, 16, 16, 16, skin);
+    fill(40, 16, 16, 8, shirt);
+    fill(32, 48, 16, 16, skin);
+    fill(32, 48, 16, 8, shirt);
+    // Legs (0,16 & 16,48)
+    fill(0, 16, 16, 16, pants);
+    fill(0, 29, 16, 3, shoes);
+    fill(16, 48, 16, 16, pants);
+    fill(16, 61, 16, 3, shoes);
+    img
+}
+
+/// Add a standard Minecraft textured cuboid (`u, v, uw, uh, ud` in skin pixels).
+#[allow(clippy::too_many_arguments)]
+fn push_mc_box(
+    tris: &mut Vec<[Vert; 3]>,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+    u: f32,
+    v: f32,
+    uw: f32,
+    uh: f32,
+    ud: f32,
+    tex_w: f32,
+    tex_h: f32,
+    mirror_x: bool,
+) {
+    let mut quad = |p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, u0: f32, v0: f32, u1: f32, v1: f32| {
+        let (ua, ub) = if mirror_x { (u1, u0) } else { (u0, u1) };
+        let va = v0 / tex_h;
+        let vb = v1 / tex_h;
+        let ua = ua / tex_w;
+        let ub = ub / tex_w;
+        let a = Vert { pos: p0, u: ua, v: va };
+        let b = Vert { pos: p1, u: ub, v: va };
+        let c = Vert { pos: p2, u: ub, v: vb };
+        let d = Vert { pos: p3, u: ua, v: vb };
+        tris.push([a, b, c]);
+        tris.push([a, c, d]);
+    };
+
+    // Front (+Z): (u + d, v + d, w, h)
+    quad(
+        Vec3::new(x0, y1, z1),
+        Vec3::new(x1, y1, z1),
+        Vec3::new(x1, y0, z1),
+        Vec3::new(x0, y0, z1),
+        u + ud,
+        v + ud,
+        u + ud + uw,
+        v + ud + uh,
+    );
+    // Back (-Z): (u + d + w + d, v + d, w, h)
+    quad(
+        Vec3::new(x1, y1, z0),
+        Vec3::new(x0, y1, z0),
+        Vec3::new(x0, y0, z0),
+        Vec3::new(x1, y0, z0),
+        u + ud + uw + ud,
+        v + ud,
+        u + ud + uw + ud + uw,
+        v + ud + uh,
+    );
+    // Right (-X): (u, v + d, d, h)
+    quad(
+        Vec3::new(x0, y1, z0),
+        Vec3::new(x0, y1, z1),
+        Vec3::new(x0, y0, z1),
+        Vec3::new(x0, y0, z0),
+        u,
+        v + ud,
+        u + ud,
+        v + ud + uh,
+    );
+    // Left (+X): (u + d + w, v + d, d, h)
+    quad(
+        Vec3::new(x1, y1, z1),
+        Vec3::new(x1, y1, z0),
+        Vec3::new(x1, y0, z0),
+        Vec3::new(x1, y0, z1),
+        u + ud + uw,
+        v + ud,
+        u + ud + uw + ud,
+        v + ud + uh,
+    );
+    // Top (+Y): (u + d, v, w, d)
+    quad(
+        Vec3::new(x0, y1, z0),
+        Vec3::new(x1, y1, z0),
+        Vec3::new(x1, y1, z1),
+        Vec3::new(x0, y1, z1),
+        u + ud,
+        v,
+        u + ud + uw,
+        v + ud,
+    );
+    // Bottom (-Y): (u + d + w, v, w, d)
+    quad(
+        Vec3::new(x0, y0, z1),
+        Vec3::new(x1, y0, z1),
+        Vec3::new(x1, y0, z0),
+        Vec3::new(x0, y0, z0),
+        u + ud + uw,
+        v,
+        u + ud + uw + uw,
+        v + ud,
+    );
+}
+
+/// Render an interactive 3D Minecraft skin preview (with outer armor/hat/sleeve layers and directional lighting).
+pub fn render_skin_3d(
+    png_path: Option<&Path>,
+    slim: bool,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    width: u32,
+    height: u32,
+) -> Image {
+    let rgba = png_path
+        .and_then(|p| image::open(p).ok())
+        .map(|im| im.to_rgba8())
+        .filter(|im| im.width() >= 64 && im.height() >= 32)
+        .unwrap_or_else(build_placeholder_skin_rgba);
+
+    let tex_w = rgba.width() as f32;
+    let tex_h = rgba.height() as f32;
+    let is_64x64 = rgba.height() >= 64;
+    let arm_w = if slim { 3.0 } else { 4.0 };
+
+    let mut tris: Vec<[Vert; 3]> = Vec::with_capacity(180);
+
+    // Base body parts
+    push_mc_box(&mut tris, -4.0, 24.0, -4.0, 4.0, 32.0, 4.0, 0.0, 0.0, 8.0, 8.0, 8.0, tex_w, tex_h, false); // Head
+    push_mc_box(&mut tris, -4.0, 12.0, -2.0, 4.0, 24.0, 2.0, 16.0, 16.0, 8.0, 12.0, 4.0, tex_w, tex_h, false); // Torso
+    push_mc_box(&mut tris, -4.0 - arm_w, 12.0, -2.0, -4.0, 24.0, 2.0, 40.0, 16.0, arm_w, 12.0, 4.0, tex_w, tex_h, false); // Right Arm
+    push_mc_box(&mut tris, -4.0, 0.0, -2.0, 0.0, 12.0, 2.0, 0.0, 16.0, 4.0, 12.0, 4.0, tex_w, tex_h, false); // Right Leg
+
+    if is_64x64 {
+        push_mc_box(&mut tris, 4.0, 12.0, -2.0, 4.0 + arm_w, 24.0, 2.0, 32.0, 48.0, arm_w, 12.0, 4.0, tex_w, tex_h, false); // Left Arm
+        push_mc_box(&mut tris, 0.0, 0.0, -2.0, 4.0, 12.0, 2.0, 16.0, 48.0, 4.0, 12.0, 4.0, tex_w, tex_h, false); // Left Leg
+    } else {
+        push_mc_box(&mut tris, 4.0, 12.0, -2.0, 4.0 + arm_w, 24.0, 2.0, 40.0, 16.0, arm_w, 12.0, 4.0, tex_w, tex_h, true);
+        push_mc_box(&mut tris, 0.0, 0.0, -2.0, 4.0, 12.0, 2.0, 0.0, 16.0, 4.0, 12.0, 4.0, tex_w, tex_h, true);
+    }
+
+    // Outer 2nd layers (Hat always present; Jacket/Sleeves/Pants on 64x64)
+    let o_head = 0.5;
+    push_mc_box(&mut tris, -4.0 - o_head, 24.0 - o_head, -4.0 - o_head, 4.0 + o_head, 32.0 + o_head, 4.0 + o_head, 32.0, 0.0, 8.0, 8.0, 8.0, tex_w, tex_h, false);
+    if is_64x64 {
+        let o = 0.3;
+        push_mc_box(&mut tris, -4.0 - o, 12.0 - o, -2.0 - o, 4.0 + o, 24.0 + o, 2.0 + o, 16.0, 32.0, 8.0, 12.0, 4.0, tex_w, tex_h, false);
+        push_mc_box(&mut tris, -4.0 - arm_w - o, 12.0 - o, -2.0 - o, -4.0 + o, 24.0 + o, 2.0 + o, 40.0, 32.0, arm_w, 12.0, 4.0, tex_w, tex_h, false);
+        push_mc_box(&mut tris, 4.0 - o, 12.0 - o, -2.0 - o, 4.0 + arm_w + o, 24.0 + o, 2.0 + o, 48.0, 48.0, arm_w, 12.0, 4.0, tex_w, tex_h, false);
+        push_mc_box(&mut tris, -4.0 - o, 0.0 - o, -2.0 - o, 0.0 + o, 12.0 + o, 2.0 + o, 0.0, 32.0, 4.0, 12.0, 4.0, tex_w, tex_h, false);
+        push_mc_box(&mut tris, 0.0 - o, 0.0 - o, -2.0 - o, 4.0 + o, 12.0 + o, 2.0 + o, 0.0, 48.0, 4.0, 12.0, 4.0, tex_w, tex_h, false);
+    }
+
+    let w = width.max(64);
+    let h = height.max(64);
+    let mut dst = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let pixels = dst.make_mut_slice();
+    let mut zbuf = vec![f32::INFINITY; (w * h) as usize];
+
+    // Subtle soft ground shadow ellipse
+    let sh_cx = w as f32 * 0.5;
+    let sh_cy = h as f32 * 0.87;
+    let sh_rx = w as f32 * 0.24;
+    let sh_ry = h as f32 * 0.05;
+    for y in ((sh_cy - sh_ry).max(0.0) as u32)..=((sh_cy + sh_ry).min((h - 1) as f32) as u32) {
+        for x in ((sh_cx - sh_rx).max(0.0) as u32)..=((sh_cx + sh_rx).min((w - 1) as f32) as u32) {
+            let nx = (x as f32 - sh_cx) / sh_rx;
+            let ny = (y as f32 - sh_cy) / sh_ry;
+            let d2 = nx * nx + ny * ny;
+            if d2 < 1.0 {
+                let a = ((1.0 - d2) * 58.0) as u8;
+                pixels[(y * w + x) as usize] = Rgba8Pixel::new(0, 0, 0, a);
+            }
+        }
+    }
+
+    let yaw = yaw_deg.to_radians();
+    let pitch = pitch_deg.clamp(-60.0, 60.0).to_radians();
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let cam_dist = 56.0_f32;
+    let focal = (h as f32) * 1.18;
+    let half_w = w as f32 * 0.5;
+    let half_h = h as f32 * 0.52;
+    let light_dir = Vec3::new(0.35, 0.65, 0.72).normalize();
+
+    let tw_u32 = rgba.width();
+    let th_u32 = rgba.height();
+
+    for tri in &tris {
+        let p0 = rotate_point(tri[0].pos, cy, sy, cp, sp);
+        let p1 = rotate_point(tri[1].pos, cy, sy, cp, sp);
+        let p2 = rotate_point(tri[2].pos, cy, sy, cp, sp);
+
+        let normal = p1.sub(p0).cross(p2.sub(p0)).normalize();
+        // Backface cull in camera space (camera looks toward -Z from +cam_dist)
+        let to_cam = Vec3::new(-p0.x, -p0.y, cam_dist - p0.z);
+        if normal.dot(to_cam) <= 0.0 {
+            continue;
+        }
+
+        let shade = (0.76 + 0.28 * normal.dot(light_dir).max(0.0)).min(1.06);
+
+        let inv_z0 = 1.0 / (cam_dist - p0.z).max(1.0);
+        let inv_z1 = 1.0 / (cam_dist - p1.z).max(1.0);
+        let inv_z2 = 1.0 / (cam_dist - p2.z).max(1.0);
+
+        let sx0 = half_w + p0.x * focal * inv_z0;
+        let sy0 = half_h - p0.y * focal * inv_z0;
+        let sx1 = half_w + p1.x * focal * inv_z1;
+        let sy1 = half_h - p1.y * focal * inv_z1;
+        let sx2 = half_w + p2.x * focal * inv_z2;
+        let sy2 = half_h - p2.y * focal * inv_z2;
+
+        let min_x = sx0.min(sx1).min(sx2).floor().max(0.0) as i32;
+        let max_x = sx0.max(sx1).max(sx2).ceil().min((w - 1) as f32) as i32;
+        let min_y = sy0.min(sy1).min(sy2).floor().max(0.0) as i32;
+        let max_y = sy0.max(sy1).max(sy2).ceil().min((h - 1) as f32) as i32;
+
+        let denom = (sy1 - sy2) * (sx0 - sx2) + (sx2 - sx1) * (sy0 - sy2);
+        if denom.abs() < 1e-5 {
+            continue;
+        }
+        let inv_denom = 1.0 / denom;
+
+        let u0_z = tri[0].u * inv_z0;
+        let v0_z = tri[0].v * inv_z0;
+        let u1_z = tri[1].u * inv_z1;
+        let v1_z = tri[1].v * inv_z1;
+        let u2_z = tri[2].u * inv_z2;
+        let v2_z = tri[2].v * inv_z2;
+
+        for py in min_y..=max_y {
+            let fy = py as f32 + 0.5;
+            for px in min_x..=max_x {
+                let fx = px as f32 + 0.5;
+                let w0 = ((sy1 - sy2) * (fx - sx2) + (sx2 - sx1) * (fy - sy2)) * inv_denom;
+                let w1 = ((sy2 - sy0) * (fx - sx2) + (sx0 - sx2) * (fy - sy2)) * inv_denom;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+
+                let inv_z = w0 * inv_z0 + w1 * inv_z1 + w2 * inv_z2;
+                let depth = 1.0 / inv_z;
+                let idx = (py as u32 * w + px as u32) as usize;
+                if depth >= zbuf[idx] {
+                    continue;
+                }
+
+                let u = ((w0 * u0_z + w1 * u1_z + w2 * u2_z) * depth).clamp(0.0, 0.9999);
+                let v = ((w0 * v0_z + w1 * v1_z + w2 * v2_z) * depth).clamp(0.0, 0.9999);
+                let tx = (u * tex_w) as u32;
+                let ty = (v * tex_h) as u32;
+                let spx = rgba.get_pixel(tx.min(tw_u32 - 1), ty.min(th_u32 - 1)).0;
+                if spx[3] < 24 {
+                    continue;
+                }
+
+                zbuf[idx] = depth;
+                let r = (spx[0] as f32 * shade).min(255.0) as u8;
+                let g = (spx[1] as f32 * shade).min(255.0) as u8;
+                let b = (spx[2] as f32 * shade).min(255.0) as u8;
+                pixels[idx] = Rgba8Pixel::new(r, g, b, 255);
+            }
+        }
+    }
+
+    Image::from_rgba8(dst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_3d_skin_for_classic_and_slim() {
+        let img_classic = render_skin_3d(None, false, 25.0, 10.0, 128, 128);
+        assert_eq!(img_classic.size().width, 128);
+        assert_eq!(img_classic.size().height, 128);
+
+        let img_slim = render_skin_3d(None, true, -145.0, -15.0, 128, 128);
+        assert_eq!(img_slim.size().width, 128);
+        assert_eq!(img_slim.size().height, 128);
+    }
+}

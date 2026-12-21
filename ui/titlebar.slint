@@ -6,15 +6,15 @@ component CaptionButton inherits Rectangle {
     in property <bool> circular: false;
     callback clicked();
 
-    width: circular ? 14px : 32px;
-    height: circular ? 14px : 26px;
+    width: circular ? 14px : 42px;
+    height: circular ? 14px : 28px;
     border-radius: circular ? 7px : 8px;
     background: touch.has-hover ? root.hover-bg : transparent;
     animate background { duration: 100ms; }
 
     Path {
-        width: root.circular ? 8px : 13px;
-        height: root.circular ? 8px : 13px;
+        width: root.circular ? 8px : 14px;
+        height: root.circular ? 8px : 14px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         commands: root.svg-path;
@@ -45,7 +45,7 @@ export component WindowTitlebar inherits Rectangle {
     callback close-window();
     callback show-window-menu(float, float);
 
-    height: 32px;
+    height: 36px;
     background: root.surface-bg;
 
     drag-area := TouchArea {
@@ -75,24 +75,24 @@ export component WindowTitlebar inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
+        padding-left: 12px;
+        padding-right: 0px;
         spacing: 8px;
         alignment: space-between;
 
         HorizontalLayout {
-            spacing: 8px;
+            spacing: 10px;
             alignment: start;
 
             if root.is-macos : HorizontalLayout {
-                spacing: 7px;
+                spacing: 8px;
                 alignment: center;
 
                 Rectangle {
-                    width: 12px;
-                    height: 12px;
+                    width: 13px;
+                    height: 13px;
                     y: (parent.height - self.height) / 2;
-                    border-radius: 6px;
+                    border-radius: 6.5px;
                     background: #FF5F57;
                     TouchArea {
                         mouse-cursor: pointer;
@@ -100,10 +100,10 @@ export component WindowTitlebar inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    width: 12px;
-                    height: 12px;
+                    width: 13px;
+                    height: 13px;
                     y: (parent.height - self.height) / 2;
-                    border-radius: 6px;
+                    border-radius: 6.5px;
                     background: #FEBC2E;
                     TouchArea {
                         mouse-cursor: pointer;
@@ -111,10 +111,10 @@ export component WindowTitlebar inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    width: 12px;
-                    height: 12px;
+                    width: 13px;
+                    height: 13px;
                     y: (parent.height - self.height) / 2;
-                    border-radius: 6px;
+                    border-radius: 6.5px;
                     background: #28C840;
                     TouchArea {
                         mouse-cursor: pointer;
@@ -124,8 +124,8 @@ export component WindowTitlebar inherits Rectangle {
             }
 
             Image {
-                width: 16px;
-                height: 16px;
+                width: 22px;
+                height: 22px;
                 y: (parent.height - self.height) / 2;
                 source: root.app-icon;
                 image-fit: contain;
@@ -134,8 +134,9 @@ export component WindowTitlebar inherits Rectangle {
             Text {
                 text: root.title;
                 color: root.title-color;
-                font-size: 12px;
-                font-weight: 700;
+                opacity: 0.9;
+                font-size: 14px;
+                font-weight: 500;
                 vertical-alignment: center;
             }
         }

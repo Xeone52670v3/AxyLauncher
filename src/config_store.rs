@@ -179,6 +179,17 @@ fn parse_config_file(path: &Path) -> Option<LauncherConfig> {
     if cfg.meta_url.trim().is_empty() || cfg.meta_url.contains("prismlauncher") {
         cfg.meta_url = DEFAULT_FREESM_META_URL.to_string();
     }
+    for inst in &mut cfg.instances {
+        if matches!(inst.group.as_str(), "Импорт" | "Import" | "Imported") {
+            inst.group.clear();
+        }
+        if matches!(
+            inst.last_played.as_deref(),
+            Some("Мигрировано") | Some("Migrated")
+        ) {
+            inst.last_played = Some("Готов".to_string());
+        }
+    }
     Some(cfg)
 }
 

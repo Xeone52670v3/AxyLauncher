@@ -7888,6 +7888,16 @@ fn translate_by_id(key: &str, lang_id: u8) -> Option<&'static str> {
             "正在查看控制台与日志",
             "コンソールとログを確認中",
         ],
+        "Токен устарел" => [
+            "Token expired",
+            "Токен застарів",
+            "Token caducado",
+            "Jeton expiré",
+            "Token abgelaufen",
+            "Token wygasł",
+            "令牌已过期",
+            "トークン期限切れ",
+        ],
         "Играет в Minecraft" => [
             "Playing Minecraft",
             "Грає в Minecraft",

@@ -48,8 +48,8 @@ use crate::models::*;
 use crate::skins::{
     fetch_mc_profile_skins_capes, generate_m3_palette_from_hex, import_skin_from_url,
     import_skin_from_username, parse_hex_rgb, render_cape_or_elytra, render_placeholder_cape,
-    render_placeholder_skin, render_skin_front_back, reset_mc_skin, rgb_to_hex, set_mc_cape,
-    upload_mc_skin,
+    render_placeholder_skin, render_skin_3d, render_skin_front_back, reset_mc_skin, rgb_to_hex,
+    set_mc_cape, upload_mc_skin,
 };
 use crate::discord::DiscordRpcController;
 use crate::icon::{ensure_linux_desktop_icon_integration, render_logo_slint_image};
@@ -1226,6 +1226,51 @@ fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
         || ui.get_setting_technic_key().trim() != cfg.technic_api_key.trim()
 }
 
+static EXPIRED_ACCOUNTS: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+
+fn expired_accounts_store() -> &'static Mutex<std::collections::HashSet<String>> {
+    EXPIRED_ACCOUNTS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+fn set_account_expired(acc_id: &str, expired: bool) {
+    if let Ok(mut set) = expired_accounts_store().lock() {
+        if expired {
+            set.insert(acc_id.to_string());
+        } else {
+            set.remove(acc_id);
+        }
+    }
+}
+
+fn is_account_expired(acc_id: &str) -> bool {
+    expired_accounts_store()
+        .lock()
+        .map(|set| set.contains(acc_id))
+        .unwrap_or(false)
+}
+
+fn is_transient_network_error(err_msg: &str) -> bool {
+    let low = err_msg.to_lowercase();
+    low.contains("dns error")
+        || low.contains("failed to lookup")
+        || low.contains("error sending request")
+        || low.contains("timed out")
+        || low.contains("connection refused")
+        || low.contains("network is unreachable")
+        || low.contains("temporary failure in name resolution")
+}
+
+fn refresh_skin_3d_preview(ui: &MainWindow) {
+    let sel = ui.get_selected_skin_path().to_string();
+    let p = PathBuf::from(&sel);
+    let path_opt = p.is_file().then_some(p.as_path());
+    let slim = ui.get_skin_is_slim();
+    let yaw = ui.get_skin_3d_yaw();
+    let pitch = ui.get_skin_3d_pitch();
+    ui.set_skin_preview_image(render_skin_3d(path_opt, slim, yaw, pitch, 240, 240));
+}
+
 fn sync_selected_instance_to_ui(ui: &MainWindow, cfg: &LauncherConfig) {
     let sel_id = cfg.selected_instance_id.as_deref();
     let current_list = ui.get_instances();
@@ -1411,10 +1456,13 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
         .iter()
         .map(|acc| {
             let is_active = active_acc_id.as_deref() == Some(acc.id.as_str());
+            let token_expired =
+                acc.account_type != AccountType::Offline && is_account_expired(&acc.id);
             if is_active {
                 ui.set_active_account_name(acc.username.clone().into());
                 ui.set_active_account_type(acc.account_type.label().into());
                 ui.set_active_account_uuid(acc.uuid.clone().into());
+                ui.set_active_account_expired(token_expired);
             }
             UiAccount {
                 id: acc.id.clone().into(),
@@ -1435,6 +1483,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
                 active: is_active,
                 can_refresh: acc.account_type != AccountType::Offline,
                 is_microsoft: acc.account_type == AccountType::Microsoft,
+                token_expired,
             }
         })
         .collect();
@@ -1442,6 +1491,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
         ui.set_active_account_name(i18n::translate_current("Нет аккаунта").into());
         ui.set_active_account_type("".into());
         ui.set_active_account_uuid("".into());
+        ui.set_active_account_expired(false);
     }
     ui.set_accounts(ModelRc::from(Rc::new(VecModel::from(ui_accounts))));
 
@@ -2696,6 +2746,100 @@ fn main() -> Result<()> {
         // Silent background check on startup if enabled in settings
         if config.lock().unwrap().auto_check_updates {
             run_update_check(true);
+        }
+
+        // Silent background token refresh for all online accounts on launcher startup
+        {
+            let ui_weak_tok = ui.as_weak();
+            let config_tok = config.clone();
+            let data_dir_tok = data_dir.clone();
+            let meta_tok = meta_holder.clone();
+            let log_buf_tok = log_buf.clone();
+            rt.spawn(async move {
+                let (accounts_to_refresh, custom_cid) = {
+                    let cfg = config_tok.lock().unwrap();
+                    let list: Vec<Account> = cfg
+                        .accounts
+                        .iter()
+                        .filter(|a| a.account_type != AccountType::Offline)
+                        .cloned()
+                        .collect();
+                    let cid = if cfg.msa_client_id.trim().is_empty() {
+                        None
+                    } else {
+                        Some(cfg.msa_client_id.clone())
+                    };
+                    (list, cid)
+                };
+                if accounts_to_refresh.is_empty() {
+                    return;
+                }
+                let http = current_meta(&meta_tok).http().clone();
+                let mut any_changed = false;
+                let mut any_ui_update = false;
+                for acc in accounts_to_refresh {
+                    let res = match acc.account_type {
+                        AccountType::Microsoft => {
+                            refresh_microsoft_account(&http, &acc, custom_cid.as_deref()).await
+                        }
+                        AccountType::ElyBy
+                        | AccountType::LittleSkin
+                        | AccountType::CustomYggdrasil => {
+                            refresh_yggdrasil_account(&http, &acc).await
+                        }
+                        AccountType::Offline => continue,
+                    };
+                    match res {
+                        Ok(updated) => {
+                            set_account_expired(&updated.id, false);
+                            let uname = updated.username.clone();
+                            {
+                                let mut cfg = config_tok.lock().unwrap();
+                                if let Some(slot) =
+                                    cfg.accounts.iter_mut().find(|a| a.id == updated.id)
+                                {
+                                    *slot = updated;
+                                    any_changed = true;
+                                }
+                            }
+                            any_ui_update = true;
+                            append_log_to_ui(
+                                &ui_weak_tok,
+                                &log_buf_tok,
+                                format!("[Accounts] Background token refresh OK for '{}'.", uname),
+                            );
+                        }
+                        Err(e) => {
+                            let err_str = e.to_string();
+                            if !is_transient_network_error(&err_str) {
+                                set_account_expired(&acc.id, true);
+                                any_ui_update = true;
+                                append_log_to_ui(
+                                    &ui_weak_tok,
+                                    &log_buf_tok,
+                                    format!(
+                                        "[Accounts] Token expired for '{}': {}",
+                                        acc.username, err_str
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+                if any_changed {
+                    let cfg_guard = config_tok.lock().unwrap();
+                    save_config(&data_dir_tok, &cfg_guard);
+                }
+                if any_ui_update {
+                    let cfg_clone = config_tok.lock().unwrap().clone();
+                    let w = ui_weak_tok.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            sync_ui_from_config(&ui, &cfg_clone);
+                        }
+                    });
+                }
+            });
         }
 
         // Download and apply update for current platform
@@ -5522,6 +5666,7 @@ fn main() -> Result<()> {
                 };
                 match res {
                     Ok(updated) => {
+                        set_account_expired(&updated.id, false);
                         let uname = updated.username.clone();
                         let mut cfg = config.lock().unwrap();
                         if let Some(slot) = cfg.accounts.iter_mut().find(|a| a.id == updated.id) {
@@ -5541,11 +5686,24 @@ fn main() -> Result<()> {
                             format!("[Accounts] Token for '{}' refreshed successfully.", uname),
                         );
                     }
-                    Err(e) => append_log_to_ui(
-                        &ui_weak,
-                        &log_buf,
-                        format!("[Accounts] Refresh error: {}", e),
-                    ),
+                    Err(e) => {
+                        let err_str = e.to_string();
+                        if !is_transient_network_error(&err_str) {
+                            set_account_expired(&id_str, true);
+                            let cfg_clone = config.lock().unwrap().clone();
+                            let w = ui_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w.upgrade() {
+                                    sync_ui_from_config(&ui, &cfg_clone);
+                                }
+                            });
+                        }
+                        append_log_to_ui(
+                            &ui_weak,
+                            &log_buf,
+                            format!("[Accounts] Refresh error: {}", err_str),
+                        );
+                    }
                 }
             });
         });
@@ -8036,21 +8194,19 @@ fn main() -> Result<()> {
                 ui.set_skin_status_text("Загрузка профиля Mojang...".into());
                 ui.set_skin_is_slim(false);
                 ui.set_skin_preview_elytra(false);
-                ui.set_skin_preview_image(render_placeholder_skin(false, 8));
+                ui.set_skin_3d_yaw(25.0);
+                ui.set_skin_3d_pitch(10.0);
                 ui.set_cape_preview_image(render_placeholder_cape(false));
                 ui.set_selected_cape_name("Без плаща".into());
                 ui.set_available_capes(ModelRc::from(Rc::new(VecModel::from(vec![
                     SharedString::from("Без плаща"),
                 ]))));
                 if let Some(first) = local_skins.first() {
-                    let p = PathBuf::from(first.path.as_str());
                     ui.set_selected_skin_path(first.path.clone());
-                    if let Some(img) = render_skin_front_back(&p, false, 8) {
-                        ui.set_skin_preview_image(img);
-                    }
                 } else {
                     ui.set_selected_skin_path("".into());
                 }
+                refresh_skin_3d_preview(&ui);
                 ui.set_saved_skins(ModelRc::from(Rc::new(VecModel::from(local_skins))));
                 ui.set_show_skin_modal(true);
             }
@@ -8125,12 +8281,8 @@ fn main() -> Result<()> {
                                 ui.set_saved_skins(ModelRc::from(Rc::new(VecModel::from(list))));
                                 if !active_skin_path.is_empty() {
                                     ui.set_selected_skin_path(active_skin_path.clone().into());
-                                    if let Some(img) =
-                                        render_skin_front_back(PathBuf::from(&active_skin_path).as_path(), is_slim, 8)
-                                    {
-                                        ui.set_skin_preview_image(img);
-                                    }
                                 }
+                                refresh_skin_3d_preview(&ui);
                                 ui.set_available_capes(ModelRc::from(Rc::new(VecModel::from(
                                     cape_names,
                                 ))));
@@ -8161,14 +8313,19 @@ fn main() -> Result<()> {
 
     {
         let ui_weak = ui.as_weak();
+        ui.on_rotate_skin_3d(move |_yaw, _pitch| {
+            if let Some(ui) = ui_weak.upgrade() {
+                refresh_skin_3d_preview(&ui);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
         ui.on_select_skin_entry(move |path_str| {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_selected_skin_path(path_str.clone());
-                let slim = ui.get_skin_is_slim();
-                let p = PathBuf::from(path_str.as_str());
-                if let Some(img) = render_skin_front_back(&p, slim, 8) {
-                    ui.set_skin_preview_image(img);
-                }
+                refresh_skin_3d_preview(&ui);
             }
         });
     }
@@ -8180,15 +8337,7 @@ fn main() -> Result<()> {
         ui.on_set_skin_model(move |slim| {
             let skins_dir = config.lock().unwrap().resolve_skins_dir(&data_dir);
             if let Some(ui) = ui_weak.upgrade() {
-                let sel = ui.get_selected_skin_path().to_string();
-                let p = PathBuf::from(&sel);
-                if p.is_file() {
-                    if let Some(img) = render_skin_front_back(&p, slim, 8) {
-                        ui.set_skin_preview_image(img);
-                    }
-                } else {
-                    ui.set_skin_preview_image(render_placeholder_skin(slim, 8));
-                }
+                refresh_skin_3d_preview(&ui);
                 let list = scan_saved_skins(&skins_dir, slim);
                 ui.set_saved_skins(ModelRc::from(Rc::new(VecModel::from(list))));
             }
@@ -9171,7 +9320,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.4.3"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.5.0"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

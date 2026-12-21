@@ -3004,13 +3004,13 @@ pub fn import_prism_freesm_instances(
             let mut inst = Instance::new_default(
                 new_id,
                 name,
-                "Импорт".to_string(),
+                String::new(),
                 mc_ver,
                 loader,
                 loader_ver,
                 false,
                 None,
-                "Мигрировано",
+                "Готов",
             );
             inst.notes = notes;
             imported.push(inst);
