@@ -233,12 +233,14 @@
               path: out/*
 
       build-macos:
-        name: macOS ARM64 (.dmg)
+        name: macOS ARM64 & Intel x86_64 (.dmg)
         runs-on: macos-latest
         steps:
           - uses: actions/checkout@v4
 
           - uses: dtolnay/rust-toolchain@stable
+            with:
+              targets: x86_64-apple-darwin
 
           - uses: Swatinem/rust-cache@v2
 
@@ -252,26 +254,8 @@
               ln -s /Applications dist/macos/dmg-stage/Applications
               hdiutil create -volname "AxyLauncher" -srcfolder dist/macos/dmg-stage -ov -format UDZO out/AxyLauncher-macos-arm64.dmg
 
-          - uses: actions/upload-artifact@v4
-            with:
-              name: macos-dmg
-              path: out/*
-
-      build-macos-x86_64:
-        name: macOS Intel x86_64 (.dmg)
-        runs-on: macos-latest
-        steps:
-          - uses: actions/checkout@v4
-
-          - uses: dtolnay/rust-toolchain@stable
-            with:
-              targets: x86_64-apple-darwin
-
-          - uses: Swatinem/rust-cache@v2
-
           - name: Build .app bundle and .dmg (Intel x86_64)
             run: |
-              chmod +x build_macos.sh
               TARGET=x86_64-apple-darwin ./build_macos.sh
               rm -rf dist/macos/dmg-stage
               mkdir -p out dist/macos/dmg-stage
@@ -281,12 +265,12 @@
 
           - uses: actions/upload-artifact@v4
             with:
-              name: macos-x86_64-dmg
+              name: macos-dmg
               path: out/*
 
       release:
         name: Publish GitHub Release
-        needs: [build-windows, build-windows-arm64, build-linux, build-linux-arm64, build-macos, build-macos-x86_64]
+        needs: [build-windows, build-windows-arm64, build-linux, build-linux-arm64, build-macos]
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.create_release)
         runs-on: ubuntu-latest
         steps:
@@ -316,16 +300,10 @@
               name: linux-arm64-packages
               path: release-files
 
-          - name: Download macOS ARM64 artifacts
+          - name: Download macOS artifacts (ARM64 + Intel x86_64)
             uses: actions/download-artifact@v4
             with:
               name: macos-dmg
-              path: release-files
-
-          - name: Download macOS Intel x86_64 artifacts
-            uses: actions/download-artifact@v4
-            with:
-              name: macos-x86_64-dmg
               path: release-files
 
           - name: List release assets

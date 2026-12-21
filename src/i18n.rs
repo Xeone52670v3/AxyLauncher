@@ -73,6 +73,20 @@ pub fn set_language(lang: &str, use_system_locale: bool) {
     CURRENT_LANG.store(lang_id_from_label(effective), Ordering::Relaxed);
 }
 
+pub fn current_lang() -> &'static str {
+    match CURRENT_LANG.load(Ordering::Relaxed) {
+        LANG_EN => "en",
+        LANG_UK => "uk",
+        LANG_ES => "es",
+        LANG_FR => "fr",
+        LANG_DE => "de",
+        LANG_PL => "pl",
+        LANG_ZH => "zh",
+        LANG_JA => "ja",
+        _ => "ru",
+    }
+}
+
 pub fn apply_language(ui: &MainWindow, lang: &str, use_system_locale: bool) {
     set_language(lang, use_system_locale);
     let tr = ui.global::<Tr>();

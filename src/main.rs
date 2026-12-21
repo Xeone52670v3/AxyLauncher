@@ -2989,8 +2989,21 @@ fn main() -> Result<()> {
                         }
                     },
                     async {
-                        if filter_idx == 1 || custom_url.trim().is_empty() {
+                        if filter_idx == 1 {
                             Ok(Vec::new())
+                        } else if custom_url.trim().is_empty() {
+                            let cur_lang = i18n::current_lang();
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(18),
+                                meta.fetch_github_releases_news(updater::GITHUB_REPO, cur_lang),
+                            )
+                            .await
+                            {
+                                Ok(res) => res,
+                                Err(_) => {
+                                    Err(anyhow::anyhow!("Таймаут загрузки релизов AxyLauncher"))
+                                }
+                            }
                         } else {
                             match tokio::time::timeout(
                                 std::time::Duration::from_secs(18),

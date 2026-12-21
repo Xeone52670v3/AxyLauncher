@@ -2140,6 +2140,72 @@ impl MetaClient {
         Ok(items)
     }
 
+    pub async fn fetch_github_releases_news(
+        &self,
+        repo: &str,
+        lang: &str,
+    ) -> Result<Vec<NewsItem>> {
+        let url = format!(
+            "https://api.github.com/repos/{}/releases?per_page=30",
+            repo.trim()
+        );
+        let resp = self
+            .http
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", format!("AxyLauncher/{}", env!("CARGO_PKG_VERSION")))
+            .send()
+            .await
+            .context("Не удалось загрузить релизы с GitHub")?
+            .error_for_status()?;
+        let arr: Vec<serde_json::Value> = resp.json().await?;
+        let mut items = Vec::new();
+        for rel in arr {
+            if rel["draft"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let tag = rel["tag_name"].as_str().unwrap_or("").trim().to_string();
+            let title = rel["name"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if tag.is_empty() {
+                        "AxyLauncher Release".to_string()
+                    } else {
+                        format!("AxyLauncher {}", tag)
+                    }
+                });
+            let date = rel["published_at"]
+                .as_str()
+                .unwrap_or("")
+                .split('T')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let link = rel["html_url"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let raw_body = rel["body"].as_str().unwrap_or("");
+            let summary = format_release_body_for_lang(raw_body, lang);
+            items.push(NewsItem {
+                title,
+                summary,
+                date,
+                url: link,
+                image_url: String::new(),
+                source: if tag.is_empty() {
+                    "AxyLauncher".to_string()
+                } else {
+                    tag
+                },
+            });
+        }
+        Ok(items)
+    }
+
     pub async fn fetch_custom_news(&self, url: &str) -> Result<Vec<NewsItem>> {
         let u = url.trim();
         if u.is_empty() {
@@ -3023,6 +3089,61 @@ pub fn import_prism_freesm_instances(
         ));
     }
     Ok(imported)
+}
+
+/// Extract the localized (RU/EN) section from a bilingual GitHub Release body and strip Markdown syntax.
+pub fn format_release_body_for_lang(body: &str, lang: &str) -> String {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let want_ru = lang.eq_ignore_ascii_case("ru")
+        || lang.eq_ignore_ascii_case("uk")
+        || lang.contains("Русский")
+        || lang.contains("Українська");
+
+    // Split on horizontal rule `---` separating English (top) and Russian (bottom)
+    let section = if let Some((en_part, ru_part)) = trimmed
+        .split_once("\n---\n")
+        .or_else(|| trimmed.split_once("\r\n---\r\n"))
+    {
+        if want_ru && !ru_part.trim().is_empty() {
+            ru_part
+        } else {
+            en_part
+        }
+    } else {
+        trimmed
+    };
+
+    let mut out_lines = Vec::new();
+    for raw_line in section.lines() {
+        let l = raw_line.trim();
+        if l.is_empty() || l == "---" {
+            continue;
+        }
+        // Skip duplicate top-level "## AxyLauncher vX.Y.Z" heading (already shown as card title)
+        if l.starts_with("## ") && l.to_lowercase().contains("axylauncher") {
+            continue;
+        }
+        let clean = l
+            .trim_start_matches("### ")
+            .trim_start_matches("## ")
+            .trim_start_matches("# ")
+            .replace("**", "")
+            .replace('`', "");
+        let formatted = if let Some(rest) = clean.strip_prefix("- ") {
+            format!("• {}", rest.trim())
+        } else if let Some(rest) = clean.strip_prefix("* ") {
+            format!("• {}", rest.trim())
+        } else {
+            clean
+        };
+        if !formatted.is_empty() {
+            out_lines.push(formatted);
+        }
+    }
+    out_lines.join("\n")
 }
 
 /// Extract a downloaded world `.zip` archive cleanly into `.minecraft/saves/<world_name>/`

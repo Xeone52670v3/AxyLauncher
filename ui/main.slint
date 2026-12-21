@@ -5540,9 +5540,7 @@ export component MainWindow inherits Window {
                         }
 
                         if !root.news-loading && root.news-items.length == 0 : Text {
-                            text: root.news-filter-idx == 2 && root.setting-custom-news-url == ""
-                                ? Tr.t("Новости лаунчера ещё не указаны (Настройки → API)")
-                                : Tr.t("Нет новостей для отображения");
+                            text: Tr.t("Нет новостей для отображения");
                             color: M3.on-surface-variant;
                             font-size: 13px;
                             horizontal-alignment: center;
@@ -5559,23 +5557,23 @@ export component MainWindow inherits Window {
                             content-spacing: 10px;
 
                             for item in root.news-items : Rectangle {
-                                height: 98px;
+                                min-height: 98px;
                                 border-radius: 16px;
                                 background: nt.has-hover ? M3.surface-high : M3.surface;
                                 border-width: 1px;
                                 border-color: nt.has-hover ? M3.primary : M3.outline-variant;
 
                                 HorizontalLayout {
-                                    padding: 12px;
+                                    padding: 14px;
                                     spacing: 12px;
 
-                                    Rectangle {
+                                    if item.image.width > 0 : Rectangle {
                                         width: 120px;
                                         height: 74px;
                                         border-radius: 10px;
                                         background: M3.surface-high;
                                         clip: true;
-                                        if item.image.width > 0 : Image {
+                                        Image {
                                             width: 100%;
                                             height: 100%;
                                             source: item.image;
@@ -5586,8 +5584,8 @@ export component MainWindow inherits Window {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         min-width: 0px;
-                                        spacing: 4px;
-                                        alignment: center;
+                                        spacing: 6px;
+                                        alignment: start;
 
                                         HorizontalLayout {
                                             spacing: 8px;
@@ -5613,7 +5611,6 @@ export component MainWindow inherits Window {
                                             color: M3.on-surface-variant;
                                             font-size: 12px;
                                             wrap: word-wrap;
-                                            overflow: elide;
                                         }
                                     }
                                 }
