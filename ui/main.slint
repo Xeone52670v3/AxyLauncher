@@ -2297,6 +2297,12 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-show-tray-icon: true;
     in-out property <int> setting-close-action-mode: 0; // 0=Спрашивать, 1=В трей, 2=Закрывать
     in-out property <bool> show-close-confirm-modal: false;
+    in-out property <bool> show-whats-new-modal: false;
+    in-out property <bool> whats-new-loading: false;
+    in-out property <[UiNewsItem]> whats-new-items: [];
+    in-out property <bool> setting-show-whats-new: true;
+    callback open-whats-new-modal();
+    callback disable-whats-new-popup();
     in-out property <bool> close-confirm-remember: false;
     in-out property <bool> show-unsaved-settings-modal: false;
     in-out property <int> pending-tab-after-settings: 0;
@@ -5884,6 +5890,7 @@ export component MainWindow inherits Window {
                                         spacing: 10px;
                                         Text { text: Tr.t("Обновления"); color: M3.on-surface; font-size: 14px; font-weight: 700; }
                                         M3Switch { label: Tr.t("Проверять обновления автоматически"); checked <=> root.setting-auto-check-updates; }
+                                        M3Switch { label: Tr.t("Показывать «Что нового» после обновления"); checked <=> root.setting-show-whats-new; }
                                         HorizontalLayout {
                                             spacing: 12px;
                                             M3Dropdown {
@@ -9950,6 +9957,164 @@ export component MainWindow inherits Window {
     // ========================================================================
     // CLOSE CONFIRMATION MODAL (MINIMIZE TO TRAY OR QUIT)
     // ========================================================================
+    if root.show-whats-new-modal : Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #000000.with-alpha(0.62);
+        TouchArea { clicked => { root.show-whats-new-modal = false; } }
+
+        Rectangle {
+            width: min(parent.width - 64px, 760px);
+            height: min(parent.height - 64px, 600px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 26px;
+            background: M3.surface-low-solid;
+            border-width: 1px;
+            border-color: M3.outline-variant;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: Tr.t("Что нового в AxyLauncher");
+                            color: M3.on-surface;
+                            font-size: 19px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: M3.primary-container;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "v" + root.app-version;
+                                    color: M3.on-primary-container;
+                                    font-size: 11px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    M3Chip {
+                        y: (parent.height - self.height) / 2;
+                        text: "✕";
+                        clicked => { root.show-whats-new-modal = false; }
+                    }
+                }
+
+                wn-host := Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 18px;
+                    background: M3.bg;
+                    border-width: 1px;
+                    border-color: M3.outline-variant;
+                    clip: true;
+
+                    if root.whats-new-loading : Text {
+                        text: Tr.t("Загрузка истории версий...");
+                        color: M3.on-surface-variant;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if !root.whats-new-loading && root.whats-new-items.length == 0 : Text {
+                        text: Tr.t("Нет новостей для отображения");
+                        color: M3.on-surface-variant;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if !root.whats-new-loading && root.whats-new-items.length > 0 : M3ScrollView {
+                        x: 0;
+                        y: 0;
+                        width: wn-host.width;
+                        height: wn-host.height;
+                        content-padding: 12px;
+                        content-spacing: 10px;
+
+                        for rel in root.whats-new-items : Rectangle {
+                            min-height: 76px;
+                            border-radius: 14px;
+                            background: wn-t.has-hover ? M3.surface-high : M3.surface;
+                            border-width: 1px;
+                            border-color: wn-t.has-hover ? M3.primary : M3.outline-variant;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 6px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: rel.title;
+                                        color: M3.on-surface;
+                                        font-size: 14px;
+                                        font-weight: 800;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: rel.source + (rel.date != "" ? " • " + rel.date : "");
+                                        color: M3.primary;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: rel.summary;
+                                    color: M3.on-surface-variant;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            wn-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if rel.url != "" {
+                                        root.open-url(rel.url);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    M3Chip {
+                        y: (parent.height - self.height) / 2;
+                        text: Tr.t("Больше не показывать");
+                        clicked => { root.disable-whats-new-popup(); }
+                    }
+                    M3PrimaryButton {
+                        btn-height: 36px;
+                        text: Tr.t("Закрыть");
+                        clicked => { root.show-whats-new-modal = false; }
+                    }
+                }
+            }
+        }
+    }
+
     if root.show-close-confirm-modal : Rectangle {
         width: 100%;
         height: 100%;

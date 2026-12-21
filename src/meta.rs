@@ -2146,7 +2146,7 @@ impl MetaClient {
         lang: &str,
     ) -> Result<Vec<NewsItem>> {
         let url = format!(
-            "https://api.github.com/repos/{}/releases?per_page=30",
+            "https://api.github.com/repos/{}/releases?per_page=100",
             repo.trim()
         );
         let resp = self

@@ -1130,6 +1130,7 @@ fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
         || ui.get_setting_discord_rpc_launcher() != cfg.discord_rpc_launcher
         || ui.get_setting_discord_rpc_detailed() != cfg.discord_rpc_detailed
         || ui.get_setting_auto_check_updates() != cfg.auto_check_updates
+        || ui.get_setting_show_whats_new() != cfg.show_whats_new_after_update
         || ui.get_setting_update_hours_str().trim().parse::<u32>().ok().map(|v| v.min(720)) != Some(cfg.update_check_interval_hours)
         || ui.get_setting_update_channel().as_str() != cfg.update_channel.as_str()
         || ui.get_setting_keep_mod_meta() != cfg.keep_mod_metadata
@@ -1558,6 +1559,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_discord_rpc_detailed(cfg.discord_rpc_detailed);
     ui.set_settings_has_unsaved(false);
     ui.set_setting_auto_check_updates(cfg.auto_check_updates);
+    ui.set_setting_show_whats_new(cfg.show_whats_new_after_update);
     ui.set_setting_update_hours_str(cfg.update_check_interval_hours.to_string().into());
     ui.set_setting_update_channel(cfg.update_channel.clone().into());
     ui.set_setting_keep_mod_meta(cfg.keep_mod_metadata);
@@ -2196,6 +2198,94 @@ fn main() -> Result<()> {
         ui.set_repositories(ModelRc::from(Rc::new(VecModel::from(repos))));
         if !cfg_guard.first_run_completed {
             ui.set_show_setup_wizard(true);
+        }
+    }
+
+    // What's New Changelog Modal (auto-opens once after updating to a new version, scrollable back to v0.1.0)
+    {
+        let open_whats_new: Arc<dyn Fn() + Send + Sync> = {
+            let ui_weak = ui.as_weak();
+            let rt = rt.clone();
+            let meta_holder = meta_holder.clone();
+            let log_buf = log_buf.clone();
+            Arc::new(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_whats_new_loading(true);
+                    ui.set_show_whats_new_modal(true);
+                }
+                let ui_weak = ui_weak.clone();
+                let meta = current_meta(&meta_holder);
+                let log_buf = log_buf.clone();
+                let cur_lang = i18n::current_lang();
+                rt.spawn(async move {
+                    let res = tokio::time::timeout(
+                        std::time::Duration::from_secs(18),
+                        meta.fetch_github_releases_news(updater::GITHUB_REPO, cur_lang),
+                    )
+                    .await;
+                    let items = match res {
+                        Ok(Ok(list)) => list,
+                        Ok(Err(e)) => {
+                            append_log_to_ui(&ui_weak, &log_buf, format!("[What's New] {}", e));
+                            Vec::new()
+                        }
+                        Err(_) => Vec::new(),
+                    };
+                    let w = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            let ui_items: Vec<UiNewsItem> = items
+                                .into_iter()
+                                .map(|n| UiNewsItem {
+                                    title: n.title.into(),
+                                    summary: n.summary.into(),
+                                    date: n.date.into(),
+                                    url: n.url.into(),
+                                    source: n.source.into(),
+                                    image: slint::Image::default(),
+                                })
+                                .collect();
+                            ui.set_whats_new_items(ModelRc::from(Rc::new(VecModel::from(ui_items))));
+                            ui.set_whats_new_loading(false);
+                        }
+                    });
+                });
+            })
+        };
+
+        {
+            let f = open_whats_new.clone();
+            ui.on_open_whats_new_modal(move || {
+                f();
+            });
+        }
+        {
+            let ui_weak = ui.as_weak();
+            let config = config.clone();
+            let data_dir = data_dir.clone();
+            ui.on_disable_whats_new_popup(move || {
+                let mut cfg = config.lock().unwrap();
+                cfg.show_whats_new_after_update = false;
+                save_config(&data_dir, &cfg);
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_setting_show_whats_new(false);
+                    ui.set_show_whats_new_modal(false);
+                }
+            });
+        }
+
+        let should_open_whats_new = {
+            let mut cfg = config.lock().unwrap();
+            let cur_ver = updater::APP_VERSION.to_string();
+            let changed = cfg.last_seen_version != cur_ver;
+            if changed {
+                cfg.last_seen_version = cur_ver;
+                save_config(&data_dir, &cfg);
+            }
+            cfg.first_run_completed && cfg.show_whats_new_after_update && changed
+        };
+        if should_open_whats_new {
+            open_whats_new();
         }
     }
 
@@ -6390,6 +6480,7 @@ fn main() -> Result<()> {
                 cfg.discord_rpc_launcher = ui.get_setting_discord_rpc_launcher();
                 cfg.discord_rpc_detailed = ui.get_setting_discord_rpc_detailed();
                 cfg.auto_check_updates = ui.get_setting_auto_check_updates();
+                cfg.show_whats_new_after_update = ui.get_setting_show_whats_new();
                 if let Ok(h) = ui.get_setting_update_hours_str().trim().parse::<u32>() {
                     cfg.update_check_interval_hours = h.min(720);
                 }

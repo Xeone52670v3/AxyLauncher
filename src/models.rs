@@ -854,6 +854,10 @@ pub struct LauncherConfig {
     pub discord_client_id: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub show_whats_new_after_update: bool,
+    #[serde(default)]
+    pub last_seen_version: String,
     #[serde(default = "default_update_hours")]
     pub update_check_interval_hours: u32,
     #[serde(default = "default_update_channel")]
@@ -1170,6 +1174,8 @@ impl Default for LauncherConfig {
             discord_rpc_detailed: true,
             discord_client_id: String::new(),
             auto_check_updates: true,
+            show_whats_new_after_update: true,
+            last_seen_version: String::new(),
             update_check_interval_hours: default_update_hours(),
             update_channel: default_update_channel(),
             keep_mod_metadata: true,
