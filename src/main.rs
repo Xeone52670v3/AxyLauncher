@@ -495,9 +495,11 @@ fn read_catalog_filter_from_ui(ui: &MainWindow) -> meta::CatalogFilter {
 }
 
 fn open_modpack_download_modal(ui: &MainWindow, title: &str, provider: &str) {
-    ui.set_download_modal_title("Загрузка сборки".into());
+    ui.set_download_modal_title(i18n::translate_current("Загрузка сборки").into());
     ui.set_download_modal_subtitle(format!("{} • {}", title, provider).into());
-    ui.set_download_modal_status("Скачивание и распаковка модпака...".into());
+    ui.set_download_modal_status(
+        i18n::translate_current("Скачивание и распаковка модпака...").into(),
+    );
     ui.set_download_modal_progress(0.08);
     ui.set_download_modal_done(false);
     ui.set_download_modal_error(false);
@@ -529,7 +531,9 @@ async fn finalize_modpack_instance_and_prepare(
     }
     write_instance_cfg(&instances_dir, &inst);
 
+    let inst_id_done = inst.id.clone();
     let inst_name = inst.name.clone();
+    inst.status_state = "incomplete".to_string();
     let inst_clone = inst.clone();
     let cfg_snapshot = {
         let mut cfg = config.lock().unwrap();
@@ -543,7 +547,9 @@ async fn finalize_modpack_instance_and_prepare(
                 sync_ui_from_config(&ui, &cfg_clone);
                 ui.set_download_modal_progress(0.45);
                 ui.set_launch_progress(0.45);
-                ui.set_download_modal_status("Подготовка и скачивание файлов Minecraft...".into());
+                ui.set_download_modal_status(
+                    i18n::translate_current("Подготовка и скачивание файлов Minecraft...").into(),
+                );
             }
         });
         cfg.clone()
@@ -556,7 +562,7 @@ async fn finalize_modpack_instance_and_prepare(
         meta,
         cfg_snapshot,
         inst_clone,
-        data_dir,
+        data_dir.clone(),
         move |line| {
             append_log_to_ui(&w_log, &lb_log, line);
         },
@@ -577,10 +583,19 @@ async fn finalize_modpack_instance_and_prepare(
 
     match res {
         Ok(()) => {
+            let cfg_clone = {
+                let mut cfg = config.lock().unwrap();
+                if let Some(slot) = cfg.instances.iter_mut().find(|i| i.id == inst_id_done) {
+                    slot.status_state = "ready".to_string();
+                }
+                save_config(&data_dir, &cfg);
+                cfg.clone()
+            };
             let w = ui_weak.clone();
             let done_name = inst_name.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
+                    sync_ui_from_config(&ui, &cfg_clone);
                     ui.set_download_modal_progress(1.0);
                     ui.set_download_modal_done(true);
                     ui.set_download_modal_error(false);
@@ -812,10 +827,12 @@ fn scan_installed_mods(instances_dir: &PathBuf, inst_id: &str) -> Vec<UiInstalle
                 .trim_end_matches(".jar")
                 .to_string();
             let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let mb_unit = i18n::translate_current("МБ");
+            let kb_unit = i18n::translate_current("КБ");
             let size_kb = if size_bytes >= 1024 * 1024 {
-                format!("{:.1} МБ", size_bytes as f64 / (1024.0 * 1024.0))
+                format!("{:.1} {}", size_bytes as f64 / (1024.0 * 1024.0), mb_unit)
             } else {
-                format!("{} КБ", (size_bytes / 1024).max(1))
+                format!("{} {}", (size_bytes / 1024).max(1), kb_unit)
             };
             let icon_opt = load_asset_icon(&path, true);
             let has_icon = icon_opt.is_some();
@@ -873,10 +890,12 @@ fn scan_subfolder_entries(instances_dir: &PathBuf, inst_id: &str, sub: &str) -> 
                 fname.to_string()
             };
             let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let mb_unit = i18n::translate_current("МБ");
+            let kb_unit = i18n::translate_current("КБ");
             let sz_str = if sz >= 1024 * 1024 {
-                format!("{:.1} МБ", sz as f64 / (1024.0 * 1024.0))
+                format!("{:.1} {}", sz as f64 / (1024.0 * 1024.0), mb_unit)
             } else {
-                format!("{} КБ", (sz / 1024).max(1))
+                format!("{} {}", (sz / 1024).max(1), kb_unit)
             };
             let detail = if is_pack_sub {
                 if enabled {
@@ -1050,6 +1069,21 @@ fn build_all_instance_icons(custom_dir: &std::path::Path) -> Vec<UiInstanceIcon>
     list
 }
 
+fn resolve_instance_status(inst: &Instance, instances_dir: &std::path::Path) -> (String, i32) {
+    match inst.status_state.as_str() {
+        "crashed" => (i18n::translate_current("Краш").to_string(), 2),
+        "incomplete" => (i18n::translate_current("Недокачано").to_string(), 1),
+        _ => {
+            let mc_dir = instances_dir.join(&inst.id).join(".minecraft");
+            if !mc_dir.is_dir() && inst.total_playtime_minutes == 0 && inst.last_played_ts == 0 {
+                (i18n::translate_current("Недокачано").to_string(), 1)
+            } else {
+                (i18n::translate_current("Готов").to_string(), 0)
+            }
+        }
+    }
+}
+
 fn build_filtered_instances(
     cfg: &LauncherConfig,
     search_query: &str,
@@ -1091,6 +1125,7 @@ fn build_filtered_instances(
         }
     }
 
+    let instances_dir = cfg.resolve_instances_dir(&get_data_dir());
     let mut selected_idx = -1i32;
     let ui_instances: Vec<UiInstance> = filtered
         .iter()
@@ -1114,6 +1149,7 @@ fn build_filtered_instances(
             } else {
                 String::new()
             };
+            let (status_label, status_kind) = resolve_instance_status(inst, &instances_dir);
             UiInstance {
                 id: inst.id.clone().into(),
                 name: inst.name.clone().into(),
@@ -1125,13 +1161,10 @@ fn build_filtered_instances(
                 icon_image: resolve_instance_icon_image(inst.icon_id, &inst.custom_icon_path),
                 optifine_badge: of_badge.into(),
                 custom_badge: custom_badge.into(),
-                status_badge: inst
-                    .last_played
-                    .clone()
-                    .unwrap_or_else(|| "Готов".to_string())
-                    .into(),
+                status_badge: status_label.into(),
+                status_kind,
                 playtime_text: if cfg.show_playtime_instances {
-                    inst.playtime_label(cfg.always_show_hours).into()
+                    inst.playtime_only_label(cfg.always_show_hours).into()
                 } else {
                     "".into()
                 },
@@ -1514,27 +1547,34 @@ fn sync_selected_instance_to_ui(ui: &MainWindow, cfg: &LauncherConfig) {
             norm_ic,
             &inst.custom_icon_path,
         ));
-        ui.set_selected_instance_playtime(inst.playtime_label(cfg.always_show_hours).into());
+        let instances_dir = cfg.resolve_instances_dir(&get_data_dir());
+        let (st_label, st_kind) = resolve_instance_status(inst, &instances_dir);
+        ui.set_selected_instance_status(st_label.into());
+        ui.set_selected_instance_status_kind(st_kind);
+        ui.set_selected_instance_playtime(inst.playtime_only_label(cfg.always_show_hours).into());
         let of_str = if (inst.optifine_enabled && inst.loader == LoaderType::Forge)
             || inst.loader == LoaderType::OptiFine
         {
             inst.optifine_version
                 .clone()
-                .unwrap_or_else(|| "Включен".to_string())
+                .unwrap_or_else(|| i18n::translate_current("Включен").to_string())
         } else {
-            "Выключен".to_string()
+            i18n::translate_current("Выключен").to_string()
         };
         ui.set_selected_instance_optifine(of_str.into());
 
+        let mb_unit = i18n::translate_current("МБ");
         let eff_ram = if inst.loader == LoaderType::Horizon {
             "Native Rust".to_string()
         } else if inst.override_memory {
             format!(
-                "{} МБ (своя)",
-                inst.custom_max_memory_mb.unwrap_or(cfg.max_memory_mb)
+                "{} {} ({})",
+                inst.custom_max_memory_mb.unwrap_or(cfg.max_memory_mb),
+                mb_unit,
+                i18n::translate_current("своя")
             )
         } else {
-            format!("{} МБ", cfg.max_memory_mb)
+            format!("{} {}", cfg.max_memory_mb, mb_unit)
         };
         ui.set_selected_instance_effective_ram(eff_ram.into());
     } else {
@@ -1544,8 +1584,10 @@ fn sync_selected_instance_to_ui(ui: &MainWindow, cfg: &LauncherConfig) {
         ui.set_selected_instance_mc("".into());
         ui.set_selected_instance_loader("".into());
         ui.set_selected_instance_loader_ver("".into());
+        ui.set_selected_instance_status("".into());
+        ui.set_selected_instance_status_kind(0);
         ui.set_selected_instance_playtime("".into());
-        ui.set_selected_instance_optifine("Выключен".into());
+        ui.set_selected_instance_optifine(i18n::translate_current("Выключен").into());
         ui.set_selected_instance_effective_ram("".into());
     }
 }
@@ -1647,14 +1689,16 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     sync_selected_instance_to_ui(ui, cfg);
 
     let total_mins: u64 = cfg.instances.iter().map(|i| i.total_playtime_minutes).sum();
+    let h_unit = i18n::translate_current("ч");
+    let m_unit = i18n::translate_current("мин");
     let total_pt = if total_mins == 0 {
         String::new()
     } else if cfg.always_show_hours {
-        format!("{:.1} ч", total_mins as f64 / 60.0)
+        format!("{:.1} {}", total_mins as f64 / 60.0, h_unit)
     } else if total_mins >= 60 {
-        format!("{} ч {} мин", total_mins / 60, total_mins % 60)
+        format!("{} {} {} {}", total_mins / 60, h_unit, total_mins % 60, m_unit)
     } else {
-        format!("{} мин", total_mins)
+        format!("{} {}", total_mins, m_unit)
     };
     ui.set_total_playtime_text(total_pt.into());
 
@@ -4817,6 +4861,7 @@ fn main() -> Result<()> {
                     inst.icon_id = chosen_icon_id;
                     inst.custom_icon_path = chosen_custom_icon;
                     inst.use_shared_config = use_shared_cfg;
+                    inst.status_state = "incomplete".to_string();
                     if inst.use_shared_config {
                         let shared_path = cfg.resolve_shared_mc_config_path(&data_dir);
                         let inst_mc_dir = instances_dir.join(&inst.id).join(".minecraft");
@@ -4871,6 +4916,8 @@ fn main() -> Result<()> {
                 let ui_weak_dl = ui_weak.clone();
                 let log_buf_dl = log_buf.clone();
                 let data_dir_dl = data_dir.clone();
+                let config_dl = config.clone();
+                let inst_id_dl = inst_snapshot.id.clone();
                 let meta_dl = meta_holder.lock().unwrap().clone();
                 rt.spawn(async move {
                     let w_log = ui_weak_dl.clone();
@@ -4880,7 +4927,7 @@ fn main() -> Result<()> {
                         meta_dl,
                         cfg_snapshot,
                         inst_snapshot,
-                        data_dir_dl,
+                        data_dir_dl.clone(),
                         move |line| {
                             append_log_to_ui(&w_log, &lb_log, line);
                         },
@@ -4900,10 +4947,21 @@ fn main() -> Result<()> {
 
                     match res {
                         Ok(()) => {
+                            let cfg_clone = {
+                                let mut cfg = config_dl.lock().unwrap();
+                                if let Some(slot) =
+                                    cfg.instances.iter_mut().find(|i| i.id == inst_id_dl)
+                                {
+                                    slot.status_state = "ready".to_string();
+                                }
+                                save_config(&data_dir_dl, &cfg);
+                                cfg.clone()
+                            };
                             let w = ui_weak_dl.clone();
                             let done_name = clean_name_dl.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w.upgrade() {
+                                    sync_ui_from_config(&ui, &cfg_clone);
                                     ui.set_download_modal_progress(1.0);
                                     ui.set_download_modal_done(true);
                                     ui.set_download_modal_error(false);
@@ -5749,18 +5807,26 @@ fn main() -> Result<()> {
                 match res {
                     Ok(outcome) => {
                         clean_exit = outcome.exit_code == 0;
-                        if record_playtime {
+                        let crashed = outcome.exit_code != 0 && outcome.exit_code != -1;
+                        {
                             let mut cfg = config_run.lock().unwrap();
                             let now_ts = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .map(|d| d.as_secs() as i64)
                                 .unwrap_or(0);
                             if let Some(slot) = cfg.instances.iter_mut().find(|i| i.id == inst_id) {
-                                slot.total_playtime_minutes = slot
-                                    .total_playtime_minutes
-                                    .saturating_add(outcome.played_minutes.max(1));
-                                slot.last_played_ts = now_ts;
-                                slot.last_played = Some("Недавно".to_string());
+                                if record_playtime {
+                                    slot.total_playtime_minutes = slot
+                                        .total_playtime_minutes
+                                        .saturating_add(outcome.played_minutes.max(1));
+                                    slot.last_played_ts = now_ts;
+                                    slot.last_played = Some("Недавно".to_string());
+                                }
+                                slot.status_state = if crashed {
+                                    "crashed".to_string()
+                                } else {
+                                    "ready".to_string()
+                                };
                             }
                             save_config(&data_dir_run, &cfg);
                             let cfg_clone = cfg.clone();
@@ -5804,7 +5870,7 @@ fn main() -> Result<()> {
                                 } else {
                                     i18n::translate_current(report.action_label_key).to_string()
                                 };
-                                let summary_for_ui = reason.to_string();
+                                let summary_for_ui = i18n::translate_current(reason).to_string();
                                 let detail_for_ui = report.detail.clone();
                                 *last_crash_done.lock().unwrap() = Some((inst_id.clone(), report));
                                 let w_diag = ui_weak_done.clone();
@@ -5831,6 +5897,28 @@ fn main() -> Result<()> {
                         }
                     }
                     Err(err) => {
+                        {
+                            let mut cfg = config_run.lock().unwrap();
+                            let mc_dir = cfg
+                                .resolve_instances_dir(&data_dir_run)
+                                .join(&inst_id)
+                                .join(".minecraft");
+                            if let Some(slot) = cfg.instances.iter_mut().find(|i| i.id == inst_id) {
+                                slot.status_state = if !mc_dir.is_dir() {
+                                    "incomplete".to_string()
+                                } else {
+                                    "crashed".to_string()
+                                };
+                            }
+                            save_config(&data_dir_run, &cfg);
+                            let cfg_clone = cfg.clone();
+                            let w_sync = ui_weak_done.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w_sync.upgrade() {
+                                    sync_ui_from_config(&ui, &cfg_clone);
+                                }
+                            });
+                        }
                         append_log_to_ui(
                             &ui_weak_done,
                             &log_buf_done,
@@ -10181,7 +10269,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.5.1"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.5.2"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

@@ -293,6 +293,7 @@ export struct UiInstance {
     optifine_badge: string,
     custom_badge: string,
     status_badge: string,
+    status_kind: int, // 0=Ready, 1=Incomplete, 2=Crashed
     playtime_text: string,
 }
 
@@ -2085,7 +2086,9 @@ export component MainWindow inherits Window {
     in-out property <image> selected-instance-icon-image;
     in-out property <string> selected-instance-optifine: "Выключен";
     in-out property <string> selected-instance-effective-ram: "4096 МБ";
-    in-out property <string> selected-instance-playtime: "Готов";
+    in-out property <string> selected-instance-status: "Готов";
+    in-out property <int> selected-instance-status-kind: 0;
+    in-out property <string> selected-instance-playtime: "0 мин";
 
     // 60 Pixel-Art Minecraft Instance Icons & Icon Picker Modal
     in-out property <[UiInstanceIcon]> instance-icons: [];
@@ -2254,7 +2257,7 @@ export component MainWindow inherits Window {
 
     // === ALL FREESMLAUNCHER GLOBAL SETTINGS (EXACT 8 SIDEBAR PAGES + SUBTABS) ===
     in-out property <int> settings-subtab: 0; // 0=Лаунчер, 1=Minecraft, 2=Java, 3=Язык, 4=Прокси, 5=Внешние инструменты, 6=API, 7=О программе
-    in-out property <string> app-version: "0.5.1";
+    in-out property <string> app-version: "0.5.2";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
     in-out property <bool> show-instance-context-menu: false;
@@ -3380,6 +3383,31 @@ export component MainWindow inherits Window {
                                                         }
                                                     }
                                                 }
+                                                if root.setting-show-playtime-instances && inst.playtime_text != "" : Rectangle {
+                                                    height: 20px;
+                                                    border-radius: 10px;
+                                                    background: inst-card.is-selected ? M3.on-primary : M3.surface-high;
+                                                    HorizontalLayout {
+                                                        padding-left: 8px;
+                                                        padding-right: 9px;
+                                                        spacing: 4px;
+                                                        alignment: center;
+                                                        Path {
+                                                            width: 11px;
+                                                            height: 11px;
+                                                            y: (parent.height - self.height) / 2;
+                                                            commands: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z";
+                                                            fill: inst-card.is-selected ? M3.primary : M3.on-surface-variant;
+                                                        }
+                                                        Text {
+                                                            text: inst.playtime_text;
+                                                            color: inst-card.is-selected ? M3.primary : M3.on-surface-variant;
+                                                            font-size: 11px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
                                                 if inst.optifine_badge != "" : Rectangle {
                                                     height: 20px;
                                                     border-radius: 10px;
@@ -3408,8 +3436,14 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 0;
                                         alignment: center;
                                         spacing: 2px;
-                                        Text { text: inst.group; color: inst-card.is-selected ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; font-weight: 600; horizontal-alignment: right; }
-                                        if root.setting-show-playtime-instances : Text { text: inst.playtime_text == "Готов" ? Tr.t("Готов") : inst.playtime_text; color: M3.success; font-size: 10px; font-weight: 600; horizontal-alignment: right; }
+                                        if inst.group != "" : Text { text: inst.group; color: inst-card.is-selected ? M3.on-primary-container : M3.on-surface-variant; font-size: 11px; font-weight: 600; horizontal-alignment: right; }
+                                        Text {
+                                            text: inst.status_badge;
+                                            color: inst.status_kind == 2 ? M3.error : (inst.status_kind == 1 ? #F59E0B : M3.success);
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            horizontal-alignment: right;
+                                        }
                                     }
                                 }
                                         }
@@ -3450,7 +3484,24 @@ export component MainWindow inherits Window {
 
                             Text { text: root.selected-instance-name; color: M3.on-surface; font-size: 16px; font-weight: 800; horizontal-alignment: center; wrap: word-wrap; }
                             Text { text: root.selected-instance-mc + " • " + root.selected-instance-loader + ((root.selected-instance-loader-ver != "" && root.selected-instance-loader-ver != root.selected-instance-loader && root.selected-instance-loader != "Vanilla") ? (" " + root.selected-instance-loader-ver) : ""); color: M3.on-surface-variant; font-size: 11px; horizontal-alignment: center; }
-                            if root.setting-show-playtime-instances : Text { text: root.selected-instance-playtime == "Готов" ? Tr.t("Готов") : root.selected-instance-playtime; color: M3.success; font-size: 11px; font-weight: 600; horizontal-alignment: center; }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Text {
+                                    text: root.selected-instance-status;
+                                    color: root.selected-instance-status-kind == 2 ? M3.error : (root.selected-instance-status-kind == 1 ? #F59E0B : M3.success);
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if root.setting-show-playtime-instances && root.selected-instance-playtime != "" : Text {
+                                    text: "• " + root.selected-instance-playtime;
+                                    color: M3.on-surface-variant;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
 
                         if !root.is-game-running || root.setting-allow-multi-instance : M3PrimaryButton {

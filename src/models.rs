@@ -512,6 +512,8 @@ pub struct Instance {
     #[serde(default)]
     pub total_playtime_minutes: u64,
     #[serde(default)]
+    pub status_state: String,
+    #[serde(default)]
     pub use_shared_config: bool,
 }
 
@@ -617,21 +619,49 @@ impl Instance {
     }
 
     pub fn playtime_label(&self, always_hours: bool) -> String {
+        let h_unit = crate::i18n::translate_current("ч");
+        let m_unit = crate::i18n::translate_current("мин");
         if self.total_playtime_minutes == 0 {
             match self.last_played.as_deref() {
                 Some(s) if !s.is_empty() && s != "Native Rust" => s.to_string(),
-                _ => "Готов".to_string(),
+                _ => crate::i18n::translate_current("Готов").to_string(),
             }
         } else if always_hours {
-            format!("{:.1} ч", self.total_playtime_minutes as f64 / 60.0)
+            format!("{:.1} {}", self.total_playtime_minutes as f64 / 60.0, h_unit)
         } else if self.total_playtime_minutes >= 60 {
             format!(
-                "{} ч {} мин",
+                "{} {} {} {}",
                 self.total_playtime_minutes / 60,
-                self.total_playtime_minutes % 60
+                h_unit,
+                self.total_playtime_minutes % 60,
+                m_unit
             )
         } else {
-            format!("{} мин", self.total_playtime_minutes)
+            format!("{} {}", self.total_playtime_minutes, m_unit)
+        }
+    }
+
+    pub fn playtime_only_label(&self, always_hours: bool) -> String {
+        let h_unit = crate::i18n::translate_current("ч");
+        let m_unit = crate::i18n::translate_current("мин");
+        if self.total_playtime_minutes == 0 {
+            if always_hours {
+                format!("0.0 {}", h_unit)
+            } else {
+                format!("0 {}", m_unit)
+            }
+        } else if always_hours {
+            format!("{:.1} {}", self.total_playtime_minutes as f64 / 60.0, h_unit)
+        } else if self.total_playtime_minutes >= 60 {
+            format!(
+                "{} {} {} {}",
+                self.total_playtime_minutes / 60,
+                h_unit,
+                self.total_playtime_minutes % 60,
+                m_unit
+            )
+        } else {
+            format!("{} {}", self.total_playtime_minutes, m_unit)
         }
     }
 
@@ -722,6 +752,7 @@ impl Instance {
             last_played: Some(status.to_string()),
             last_played_ts: 0,
             total_playtime_minutes: 0,
+            status_state: String::new(),
             use_shared_config: false,
         }
     }
