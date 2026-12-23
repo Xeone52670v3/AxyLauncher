@@ -234,7 +234,7 @@
 
       build-macos:
         name: macOS ARM64 & Intel x86_64 (.dmg)
-        runs-on: macos-15
+        runs-on: macos-latest
         steps:
           - uses: actions/checkout@v4
 
