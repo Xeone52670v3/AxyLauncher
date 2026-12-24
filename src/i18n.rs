@@ -912,6 +912,16 @@ fn translate_by_id(key: &str, lang_id: u8) -> Option<&'static str> {
             "刷新",
             "更新",
         ],
+        "Обновить версии" => [
+            "Update",
+            "Оновити версії",
+            "Actualizar versiones",
+            "Mettre à jour",
+            "Updaten",
+            "Aktualizuj",
+            "检查更新",
+            "アップデート",
+        ],
         "Обновить моды" => [
             "Update Mods",
             "Оновити моди",

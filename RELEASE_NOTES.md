@@ -1,25 +1,21 @@
-## AxyLauncher v0.5.2 — What's New
+## AxyLauncher v0.5.3 — What's New
+
+### Fixes
+- **Windows Portable & MSI Auto-Updater Fix**: Completely rewrote the Windows self-updater helper using UTF-8 BOM PowerShell (`Wait-Process` + `Move-Item`/`Copy-Item` + `Start-Process` with `CREATE_NO_WINDOW`) and same-folder staging for portable `.exe` builds. Fixes silent update failures caused by `cmd.exe`'s broken `timeout` in detached mode, garbled Cyrillic/Unicode user paths (CP866 vs UTF-8), cross-drive moves (`C:\Temp` → `D:\`), and mutually exclusive `CREATE_NO_WINDOW | DETACHED_PROCESS` creation flags.
 
 ### New Features & UI Improvements
-- **Instance Statuses (Ready / Incomplete / Crashed)**: Instances now track and display their actual state on the right side of each card and in the Instance Actions Sidebar with color-coded indicators:
-  - **Ready** (green) — instance is downloaded and ready to play.
-  - **Incomplete** (amber) — download was interrupted or `.minecraft` files are missing.
-  - **Crashed** (red) — the last game session exited with an error/crash (automatically resets back to **Ready** after a clean launch).
-- **Dedicated Playtime Pill Next to Version**: Playtime (`0 min`, `25 min`, `2 h 15 min`, etc.) is now displayed separately on the left right next to the Minecraft version badge, styled to match the version pill with a subtle clock icon.
-
-### Localization Fixes
-- **Complete 9-Language Translation Audit**: Audited all UI strings across `ui/main.slint`, `src/*.rs`, and `src/crash_analyzer.rs` — added 28 missing translation keys across all 9 supported languages (Worlds & Servers tabs, crash diagnostics banner & quick-fix buttons, download statuses, and localized units `h`, `min`, `MB`, `KB`, `custom`, `Enabled`, `Disabled`, `Incomplete`, `Crashed`).
+- **Refresh & Update Buttons Everywhere**: Added dedicated **Refresh** (rescan folder on disk + fetch missing icons) and **Update** (check & download newer versions) buttons across **Mods, Resource Packs, Shader Packs, and Data Packs** tabs.
+- **CurseForge & Modrinth Asset Icons**: Added batch CurseForge `MurmurHash2` fingerprint icon lookup (`/v1/fingerprints/432` + `/v1/mods`) alongside embedded archive icons and Modrinth SHA-1 icon fetching, cached locally on disk.
+- **Refined Drag Cursor Behavior**: Instance and account cards now show a normal `pointer` on hover, open hand (`grab`) over the `⋮⋮` drag handle dots, and closed hand (`grabbing`) while holding to drag.
 
 ---
 
-## AxyLauncher v0.5.2 — Что нового
+## AxyLauncher v0.5.3 — Что нового
+
+### Исправления
+- **Исправление автообновления на Windows (портативный `.exe` и `.msi`)**: полностью переписан Windows-помощник автообновления на PowerShell с UTF-8 BOM (`Wait-Process` + `Move-Item`/`Copy-Item` + `Start-Process` с флагом `CREATE_NO_WINDOW`) и скачиванием нового `.exe` прямо рядом с текущим файлом. Исправлены сбои обновления из-за неработающего `timeout` в detached `cmd.exe`, кириллических/Unicode-путей пользователя (конфликт CP866 и UTF-8), переноса между дисками (`C:\Temp` → `D:\`) и конфликтующих флагов `CREATE_NO_WINDOW | DETACHED_PROCESS`.
 
 ### Новые возможности и улучшения интерфейса
-- **Статусы сборок (Готов / Недокачано / Краш)**: сборки теперь отслеживают и отображают свой статус в правой колонке карточки и в боковой панели с цветовой индикацией:
-  - **Готов** (зелёный) — сборка загружена и готова к запуску.
-  - **Недокачано** (янтарный) — загрузка прервалась или отсутствуют файлы `.minecraft`.
-  - **Краш** (красный) — последний запуск завершился с ошибкой/крашем (автоматически сбрасывается на **Готов** после успешного запуска).
-- **Отдельное время игры возле версии**: время игры (`0 мин`, `25 мин`, `2 ч 15 мин` и т.д.) теперь отображается отдельной пилюлей с иконкой часов слева рядом с бейджем версии и оформлено в том же стиле.
-
-### Исправления локализации
-- **Полный аудит переводов на 9 языков**: проверены все строки интерфейса в `ui/main.slint`, `src/*.rs` и `src/crash_analyzer.rs` — добавлено 28 недостающих ключей перевода на все 9 языков (вкладки Миры и Серверы, диагностика крашей и кнопки быстрого исправления, статусы загрузки, а также локализация единиц измерения `ч`, `мин`, `МБ`, `КБ`, `своя`, `Включен`, `Выключен`, `Недокачано`, `Краш`).
+- **Кнопки Refresh («Обновить») и Update («Обновить версии») везде**: добавлены во все 4 вкладки — **Моды, Ресурспаки, Шейдеры и Датапаки** (отдельно пересканирование папки + догрузка иконок и отдельно обновление версий).
+- **Иконки ассетов с CurseForge и Modrinth**: добавлена фоновая батч-подгрузка иконок с CurseForge по отпечаткам `MurmurHash2` (`/v1/fingerprints/432` + `/v1/mods`) в дополнение к встроенным иконкам из `.jar`/`.zip` и иконкам с Modrinth.
+- **Точный курсор руки при перетаскивании**: на карточках сборок и аккаунтов теперь обычный курсор (`pointer`), при наведении на точки `⋮⋮` — открытая рука (`grab`), а при зажатии мыши — зажатая рука (`grabbing`).

@@ -522,7 +522,23 @@ where
         }
 
         InstallKind::WindowsPortableExe { exe_path } => {
-            let dest = std::env::temp_dir().join(format!("axylauncher_update_{}", safe_name));
+            // Prefer staging next to the running portable .exe (same drive -> atomic move),
+            // falling back to %TEMP% if the exe directory is read-only.
+            let same_dir_dest = exe_path
+                .parent()
+                .map(|p| p.join(format!(".axylauncher_update_{}.tmp", pid)));
+            let dest = match same_dir_dest {
+                Some(ref p) if std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(p)
+                    .is_ok() =>
+                {
+                    p.clone()
+                }
+                _ => std::env::temp_dir().join(format!("axylauncher_update_{}_{}", pid, safe_name)),
+            };
             download_file_with_progress(client, asset_url, &dest, on_progress).await?;
             spawn_windows_exe_updater(pid, &dest, exe_path)?;
             Ok(true)
@@ -570,36 +586,58 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+fn ps_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
 fn spawn_windows_msi_updater(
     pid: u32,
     msi_path: &Path,
     install_dir: &Path,
     exe_path: &Path,
 ) -> Result<()> {
-    let script_path = std::env::temp_dir().join("axylauncher_msi_update.cmd");
+    let script_path = std::env::temp_dir().join(format!("axylauncher_msi_update_{}.ps1", pid));
+    let msi_q = ps_single_quote(&msi_path.to_string_lossy());
+    let dir_q = ps_single_quote(&install_dir.to_string_lossy());
+    let exe_q = ps_single_quote(&exe_path.to_string_lossy());
+    // Write UTF-8 with BOM so PowerShell 5.1 reads Cyrillic/Unicode paths cleanly.
     let script = format!(
-        "@echo off\r\n\
-         timeout /t 2 /nobreak >nul\r\n\
-         taskkill /PID {pid} /F >nul 2>&1\r\n\
-         timeout /t 1 /nobreak >nul\r\n\
-         msiexec /i \"{msi}\" INSTALLFOLDER=\"{dir}\" /passive /norestart\r\n\
-         if exist \"{exe}\" start \"\" \"{exe}\"\r\n\
-         del /Q \"{msi}\" >nul 2>&1\r\n\
-         del \"%~f0\"\r\n",
+        "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
+         Wait-Process -Id {pid} -Timeout 10\r\n\
+         Stop-Process -Id {pid} -Force\r\n\
+         Start-Sleep -Milliseconds 500\r\n\
+         $msi = {msi_q}\r\n\
+         $dir = {dir_q}\r\n\
+         $exe = {exe_q}\r\n\
+         $msiArgs = @('/i', \"`\"$msi`\"\", \"INSTALLFOLDER=`\"$dir`\"\", '/passive', '/norestart')\r\n\
+         Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait\r\n\
+         if (Test-Path -LiteralPath $exe) {{\r\n\
+             Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe)\r\n\
+         }}\r\n\
+         Remove-Item -LiteralPath $msi -Force\r\n\
+         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force\r\n",
         pid = pid,
-        msi = msi_path.display(),
-        dir = install_dir.display(),
-        exe = exe_path.display(),
+        msi_q = msi_q,
+        dir_q = dir_q,
+        exe_q = exe_q,
     );
-    std::fs::write(&script_path, script)?;
+    std::fs::write(&script_path, script.as_bytes())?;
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        std::process::Command::new("cmd")
-            .args(["/C", &script_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .context("Failed to spawn Windows MSI updater")?;
     }
@@ -611,33 +649,60 @@ fn spawn_windows_msi_updater(
 }
 
 fn spawn_windows_exe_updater(pid: u32, new_exe: &Path, target_exe: &Path) -> Result<()> {
-    let script_path = std::env::temp_dir().join("axylauncher_exe_update.cmd");
+    let script_path = std::env::temp_dir().join(format!("axylauncher_exe_update_{}.ps1", pid));
+    let src_q = ps_single_quote(&new_exe.to_string_lossy());
+    let dst_q = ps_single_quote(&target_exe.to_string_lossy());
+    // Write UTF-8 with BOM so Windows PowerShell 5.1 handles Cyrillic/Unicode paths,
+    // spaces, cross-drive moves (C:\Temp -> D:\Games), and detached sleep reliably.
     let script = format!(
-        "@echo off\r\n\
-         timeout /t 2 /nobreak >nul\r\n\
-         taskkill /PID {pid} /F >nul 2>&1\r\n\
-         timeout /t 1 /nobreak >nul\r\n\
-         :retry\r\n\
-         move /Y \"{src}\" \"{dst}\" >nul 2>&1\r\n\
-         if errorlevel 1 (\r\n\
-             timeout /t 1 /nobreak >nul\r\n\
-             goto retry\r\n\
-         )\r\n\
-         start \"\" \"{dst}\"\r\n\
-         del \"%~f0\"\r\n",
+        "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
+         Wait-Process -Id {pid} -Timeout 10\r\n\
+         Stop-Process -Id {pid} -Force\r\n\
+         Start-Sleep -Milliseconds 400\r\n\
+         $src = {src_q}\r\n\
+         $dst = {dst_q}\r\n\
+         $replaced = $false\r\n\
+         for ($i = 0; $i -lt 30; $i++) {{\r\n\
+             try {{\r\n\
+                 Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop\r\n\
+                 $replaced = $true\r\n\
+                 break\r\n\
+             }} catch {{\r\n\
+                 try {{\r\n\
+                     Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop\r\n\
+                     Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue\r\n\
+                     $replaced = $true\r\n\
+                     break\r\n\
+                 }} catch {{\r\n\
+                     Start-Sleep -Milliseconds 400\r\n\
+                 }}\r\n\
+             }}\r\n\
+         }}\r\n\
+         if ($replaced -and (Test-Path -LiteralPath $dst)) {{\r\n\
+             Start-Process -FilePath $dst -WorkingDirectory (Split-Path -Parent $dst)\r\n\
+         }}\r\n\
+         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force\r\n",
         pid = pid,
-        src = new_exe.display(),
-        dst = target_exe.display(),
+        src_q = src_q,
+        dst_q = dst_q,
     );
-    std::fs::write(&script_path, script)?;
+    std::fs::write(&script_path, script.as_bytes())?;
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const DETACHED_PROCESS: u32 = 0x00000008;
-        std::process::Command::new("cmd")
-            .args(["/C", &script_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .context("Failed to spawn Windows EXE updater")?;
     }
@@ -897,6 +962,11 @@ mod tests {
         assert_eq!(
             match_asset_for_kind_and_arch(&assets, &mac_kind, "x86_64").map(|m| m.0),
             Some("AxyLauncher-macos-x86_64.dmg".to_string())
+        );
+
+        assert_eq!(
+            ps_single_quote(r"D:\Игры\User's Folder\AxyLauncher.exe"),
+            r"'D:\Игры\User''s Folder\AxyLauncher.exe'"
         );
     }
 }

@@ -2740,6 +2740,196 @@ impl MetaClient {
         saved
     }
 
+    /// Compute CurseForge MurmurHash2 (seed = 1) over file bytes ignoring ASCII whitespace
+    /// (`\t`, `\n`, `\r`, `' '`), matching CurseForge's `/v1/fingerprints/432` specification.
+    pub fn curseforge_fingerprint(bytes: &[u8]) -> u32 {
+        let mut filtered: Vec<u8> = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            if b != 9 && b != 10 && b != 13 && b != 32 {
+                filtered.push(b);
+            }
+        }
+        const M: u32 = 0x5bd1_e995;
+        const R: u32 = 24;
+        let len = filtered.len() as u32;
+        let mut h: u32 = 1 ^ len;
+        let mut chunks = filtered.chunks_exact(4);
+        for chunk in &mut chunks {
+            let mut k = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            k = k.wrapping_mul(M);
+            k ^= k >> R;
+            k = k.wrapping_mul(M);
+            h = h.wrapping_mul(M);
+            h ^= k;
+        }
+        let rem = chunks.remainder();
+        match rem.len() {
+            3 => {
+                h ^= (rem[2] as u32) << 16;
+                h ^= (rem[1] as u32) << 8;
+                h ^= rem[0] as u32;
+                h = h.wrapping_mul(M);
+            }
+            2 => {
+                h ^= (rem[1] as u32) << 8;
+                h ^= rem[0] as u32;
+                h = h.wrapping_mul(M);
+            }
+            1 => {
+                h ^= rem[0] as u32;
+                h = h.wrapping_mul(M);
+            }
+            _ => {}
+        }
+        h ^= h >> 13;
+        h = h.wrapping_mul(M);
+        h ^= h >> 15;
+        h
+    }
+
+    /// Batch-fetch missing CurseForge project icons by file fingerprints and cache them as `<sha1>.png`.
+    pub async fn fetch_curseforge_icons_for_files(
+        &self,
+        items: &[(String, std::path::PathBuf)],
+        cache_dir: &Path,
+    ) -> usize {
+        let api_key = self.curseforge_key();
+        if api_key.trim().is_empty() || items.is_empty() {
+            return 0;
+        }
+        let mut fp_to_sha: std::collections::HashMap<u32, String> =
+            std::collections::HashMap::new();
+        let mut fingerprints: Vec<u32> = Vec::new();
+        for (sha, path) in items {
+            if cache_dir.join(format!("{}.png", sha)).is_file() {
+                continue;
+            }
+            if let Ok(bytes) = tokio::fs::read(path).await {
+                let fp = Self::curseforge_fingerprint(&bytes);
+                if fp_to_sha.insert(fp, sha.clone()).is_none() {
+                    fingerprints.push(fp);
+                }
+            }
+        }
+        if fingerprints.is_empty() {
+            return 0;
+        }
+
+        let body = serde_json::json!({ "fingerprints": fingerprints });
+        let Ok(resp) = self
+            .http
+            .post("https://api.curseforge.com/v1/fingerprints/432")
+            .header("x-api-key", api_key)
+            .json(&body)
+            .send()
+            .await
+        else {
+            return 0;
+        };
+        if !resp.status().is_success() {
+            return 0;
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            return 0;
+        };
+        let Some(exact) = json["data"]["exactMatches"].as_array() else {
+            return 0;
+        };
+
+        let mut sha_to_mod_id: Vec<(String, u64)> = Vec::new();
+        let mut mod_ids: Vec<u64> = Vec::new();
+        for m in exact {
+            let fp = m["file"]["fileFingerprint"].as_u64().unwrap_or(0) as u32;
+            let mod_id = m["id"].as_u64().unwrap_or(0);
+            if mod_id == 0 {
+                continue;
+            }
+            if let Some(sha) = fp_to_sha.get(&fp) {
+                sha_to_mod_id.push((sha.clone(), mod_id));
+                if !mod_ids.contains(&mod_id) {
+                    mod_ids.push(mod_id);
+                }
+            }
+        }
+        if mod_ids.is_empty() {
+            return 0;
+        }
+
+        let mods_body = serde_json::json!({ "modIds": mod_ids });
+        let Ok(m_resp) = self
+            .http
+            .post("https://api.curseforge.com/v1/mods")
+            .header("x-api-key", api_key)
+            .json(&mods_body)
+            .send()
+            .await
+        else {
+            return 0;
+        };
+        if !m_resp.status().is_success() {
+            return 0;
+        }
+        let Ok(m_json) = m_resp.json::<serde_json::Value>().await else {
+            return 0;
+        };
+        let Some(data_arr) = m_json["data"].as_array() else {
+            return 0;
+        };
+
+        let mut mod_to_icon: std::collections::HashMap<u64, String> =
+            std::collections::HashMap::new();
+        for item in data_arr {
+            let id = item["id"].as_u64().unwrap_or(0);
+            let url = item["logo"]["thumbnailUrl"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| item["logo"]["url"].as_str().filter(|s| !s.trim().is_empty()));
+            if let Some(u) = url {
+                if id != 0 {
+                    mod_to_icon.insert(id, u.to_string());
+                }
+            }
+        }
+        if mod_to_icon.is_empty() {
+            return 0;
+        }
+
+        let _ = tokio::fs::create_dir_all(cache_dir).await;
+        let mut downloaded_by_url: std::collections::HashMap<String, Vec<u8>> =
+            std::collections::HashMap::new();
+        let mut saved = 0usize;
+        for (sha, mid) in sha_to_mod_id {
+            let Some(url) = mod_to_icon.get(&mid) else {
+                continue;
+            };
+            let dest = cache_dir.join(format!("{}.png", sha));
+            if dest.is_file() {
+                continue;
+            }
+            let bytes_opt = if let Some(b) = downloaded_by_url.get(url) {
+                Some(b.clone())
+            } else if let Ok(r) = self.http.get(url).send().await {
+                if r.status().is_success() {
+                    r.bytes().await.ok().map(|b| {
+                        let v = b.to_vec();
+                        downloaded_by_url.insert(url.clone(), v.clone());
+                        v
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(bytes) = bytes_opt {
+                if tokio::fs::write(&dest, &bytes).await.is_ok() {
+                    saved += 1;
+                }
+            }
+        }
+        saved
+    }
+
     pub async fn upload_log(
         &self,
         content: &str,

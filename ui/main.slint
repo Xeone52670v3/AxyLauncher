@@ -2257,7 +2257,7 @@ export component MainWindow inherits Window {
 
     // === ALL FREESMLAUNCHER GLOBAL SETTINGS (EXACT 8 SIDEBAR PAGES + SUBTABS) ===
     in-out property <int> settings-subtab: 0; // 0=Лаунчер, 1=Minecraft, 2=Java, 3=Язык, 4=Прокси, 5=Внешние инструменты, 6=API, 7=О программе
-    in-out property <string> app-version: "0.5.2";
+    in-out property <string> app-version: "0.5.3";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
     in-out property <bool> show-instance-context-menu: false;
@@ -2501,6 +2501,7 @@ export component MainWindow inherits Window {
     callback delete-installed-mod(string);
     callback update-installed-mods();
     callback update-instance-assets(string);
+    callback refresh-instance-assets(string);
     callback toggle-instance-asset(string, string);
     callback delete-instance-asset(string, string);
     callback copy-screenshot-to-clipboard(string);
@@ -3222,7 +3223,9 @@ export component MainWindow inherits Window {
                                         inst-t := TouchArea {
                                             width: 100%;
                                             height: 100%;
-                                            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                                            mouse-cursor: self.pressed
+                                                ? MouseCursor.grabbing
+                                                : (self.mouse-x <= 42px ? MouseCursor.grab : MouseCursor.pointer);
                                             property <length> drag-start-y: 0px;
                                             property <bool> did-drag: false;
                                             pointer-event(ev) => {
@@ -4350,7 +4353,16 @@ export component MainWindow inherits Window {
                             Text { text: root.show-mod-downloader ? Tr.t("Скачать моды (Modrinth / CurseForge)") : Tr.t("Установленные моды (") + root.installed-mods.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                M3Chip { text: Tr.t("Обновить моды"); clicked => { root.update-installed-mods(); } }
+                                M3Chip {
+                                    text: Tr.t("Обновить");
+                                    svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+                                    clicked => { root.refresh-instance-assets("mods"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Обновить версии");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.update-installed-mods(); }
+                                }
                                 M3Chip { text: Tr.t("Папка mods"); clicked => { root.open-instance-subfolder("mods"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -4469,7 +4481,16 @@ export component MainWindow inherits Window {
                             Text { text: root.show-rp-downloader ? Tr.t("Скачать ресурспаки (Modrinth / CurseForge)") : Tr.t("Ресурспаки (") + root.resource-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                M3Chip { text: Tr.t("Обновить"); clicked => { root.update-instance-assets("resourcepacks"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновить");
+                                    svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+                                    clicked => { root.refresh-instance-assets("resourcepacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Обновить версии");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.update-instance-assets("resourcepacks"); }
+                                }
                                 M3Chip { text: Tr.t("Папка resourcepacks"); clicked => { root.open-instance-subfolder("resourcepacks"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -4582,7 +4603,16 @@ export component MainWindow inherits Window {
                             Text { text: root.show-shader-downloader ? Tr.t("Скачать шейдерпаки (Modrinth / CurseForge)") : Tr.t("Шейдерпаки (") + root.shader-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                M3Chip { text: Tr.t("Обновить"); clicked => { root.update-instance-assets("shaderpacks"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновить");
+                                    svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+                                    clicked => { root.refresh-instance-assets("shaderpacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Обновить версии");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.update-instance-assets("shaderpacks"); }
+                                }
                                 M3Chip { text: Tr.t("Папка shaderpacks"); clicked => { root.open-instance-subfolder("shaderpacks"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -4695,7 +4725,16 @@ export component MainWindow inherits Window {
                             Text { text: root.show-dp-downloader ? Tr.t("Скачать датапаки (Modrinth / CurseForge)") : Tr.t("Датапаки (") + root.data-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                M3Chip { text: Tr.t("Обновить"); clicked => { root.update-instance-assets("datapacks"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновить");
+                                    svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+                                    clicked => { root.refresh-instance-assets("datapacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Обновить версии");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.update-instance-assets("datapacks"); }
+                                }
                                 M3Chip { text: Tr.t("Папка datapacks"); clicked => { root.open-instance-subfolder("datapacks"); } }
                                 M3PrimaryButton {
                                     btn-height: 36px;
@@ -5553,7 +5592,9 @@ export component MainWindow inherits Window {
                                 acc-card-t := TouchArea {
                                     width: 100%;
                                     height: 100%;
-                                    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                                    mouse-cursor: self.pressed
+                                        ? MouseCursor.grabbing
+                                        : (self.mouse-x <= 40px ? MouseCursor.grab : MouseCursor.pointer);
                                     property <length> drag-start-y: 0px;
                                     property <bool> did-drag: false;
                                     pointer-event(ev) => {

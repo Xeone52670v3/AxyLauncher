@@ -3660,13 +3660,14 @@ fn main() -> Result<()> {
                     ui.invoke_refresh_instance_modpack_versions();
                 }
             }
-            // Background Modrinth icon lookup for installed mods/packs/shaders lacking embedded icons
+            // Background Modrinth + CurseForge icon lookup for installed mods/packs/shaders lacking embedded icons
             if let Some(inst_id) = sel_inst_id {
                 let meta = current_meta(&meta_icons);
                 let w_ic = ui_weak.clone();
                 let cache_dir = asset_icons_cache_dir();
                 rt_icons.spawn(async move {
                     let mc_dir = insts_dir_c.join(&inst_id).join(".minecraft");
+                    let mut missing_items: Vec<(String, PathBuf)> = Vec::new();
                     let mut missing_hashes: Vec<String> = Vec::new();
                     for (sub, is_mod) in [
                         ("mods", true),
@@ -3703,36 +3704,40 @@ fn main() -> Result<()> {
                                     if !cache_dir.join(format!("{}.png", sha)).is_file()
                                         && !missing_hashes.contains(&sha)
                                     {
-                                        missing_hashes.push(sha);
+                                        missing_hashes.push(sha.clone());
+                                        missing_items.push((sha, p));
                                     }
                                 }
                             }
                         }
                     }
-                    if !missing_hashes.is_empty()
-                        && meta
+                    if !missing_hashes.is_empty() {
+                        let n_mr = meta
                             .fetch_modrinth_icons_by_hashes(&missing_hashes, &cache_dir)
-                            .await
-                            > 0
-                    {
-                        let insts_ui = insts_dir_c.clone();
-                        let id_ui = inst_id.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = w_ic.upgrade() {
-                                ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(
-                                    scan_installed_mods(&insts_ui, &id_ui),
-                                ))));
-                                ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(
-                                    scan_subfolder_entries(&insts_ui, &id_ui, "resourcepacks"),
-                                ))));
-                                ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(
-                                    scan_subfolder_entries(&insts_ui, &id_ui, "shaderpacks"),
-                                ))));
-                                ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(
-                                    scan_subfolder_entries(&insts_ui, &id_ui, "datapacks"),
-                                ))));
-                            }
-                        });
+                            .await;
+                        let n_cf = meta
+                            .fetch_curseforge_icons_for_files(&missing_items, &cache_dir)
+                            .await;
+                        if n_mr + n_cf > 0 {
+                            let insts_ui = insts_dir_c.clone();
+                            let id_ui = inst_id.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w_ic.upgrade() {
+                                    ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(
+                                        scan_installed_mods(&insts_ui, &id_ui),
+                                    ))));
+                                    ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(
+                                        scan_subfolder_entries(&insts_ui, &id_ui, "resourcepacks"),
+                                    ))));
+                                    ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(
+                                        scan_subfolder_entries(&insts_ui, &id_ui, "shaderpacks"),
+                                    ))));
+                                    ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(
+                                        scan_subfolder_entries(&insts_ui, &id_ui, "datapacks"),
+                                    ))));
+                                }
+                            });
+                        }
                     }
                 });
             }
@@ -7393,6 +7398,123 @@ fn main() -> Result<()> {
         });
     }
 
+    // 14a-3. Refresh installed Mods / Resource Packs / Shader Packs / Data Packs (+ background icon fetch)
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let meta_holder = meta_holder.clone();
+        let rt = rt.clone();
+        ui.on_refresh_instance_assets(move |sub_str| {
+            let sub = sub_str.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            if let Some(ui) = ui_weak.upgrade() {
+                match sub.as_str() {
+                    "mods" => {
+                        let list = scan_installed_mods(&instances_dir, &inst_id);
+                        ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(list))));
+                    }
+                    "resourcepacks" => {
+                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "resourcepacks");
+                        ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
+                    }
+                    "shaderpacks" => {
+                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "shaderpacks");
+                        ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
+                    }
+                    "datapacks" => {
+                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "datapacks");
+                        ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
+                    }
+                    _ => {}
+                }
+            }
+            // Fetch any missing Modrinth + CurseForge icons for newly added files in the background
+            let meta = current_meta(&meta_holder);
+            let w_ic = ui_weak.clone();
+            let cache_dir = asset_icons_cache_dir();
+            let is_mod = sub == "mods";
+            rt.spawn(async move {
+                let dir = instances_dir.join(&inst_id).join(".minecraft").join(&sub);
+                let mut missing_items: Vec<(String, PathBuf)> = Vec::new();
+                let mut missing_hashes: Vec<String> = Vec::new();
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if !p.is_file() {
+                            continue;
+                        }
+                        let Some(fnm) = p.file_name().and_then(|s| s.to_str()) else {
+                            continue;
+                        };
+                        let low = fnm.to_lowercase();
+                        let valid = if is_mod {
+                            low.ends_with(".jar") || low.ends_with(".jar.disabled")
+                        } else {
+                            low.ends_with(".zip")
+                                || low.ends_with(".zip.disabled")
+                                || low.ends_with(".jar")
+                                || low.ends_with(".jar.disabled")
+                        };
+                        if !valid || extract_icon_from_archive(&p, is_mod).is_some() {
+                            continue;
+                        }
+                        if let Some(sha) = file_sha1_hex(&p) {
+                            if !cache_dir.join(format!("{}.png", sha)).is_file()
+                                && !missing_hashes.contains(&sha)
+                            {
+                                missing_hashes.push(sha.clone());
+                                missing_items.push((sha, p));
+                            }
+                        }
+                    }
+                }
+                if !missing_hashes.is_empty() {
+                    let n_mr = meta
+                        .fetch_modrinth_icons_by_hashes(&missing_hashes, &cache_dir)
+                        .await;
+                    let n_cf = meta
+                        .fetch_curseforge_icons_for_files(&missing_items, &cache_dir)
+                        .await;
+                    if n_mr + n_cf > 0 {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w_ic.upgrade() {
+                                match sub.as_str() {
+                                    "mods" => {
+                                        let list = scan_installed_mods(&instances_dir, &inst_id);
+                                        ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(list))));
+                                    }
+                                    "resourcepacks" => {
+                                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "resourcepacks");
+                                        ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
+                                    }
+                                    "shaderpacks" => {
+                                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "shaderpacks");
+                                        ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
+                                    }
+                                    "datapacks" => {
+                                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "datapacks");
+                                        ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+        });
+    }
+
     // 14b. Configurable Folders: Browse, Open, Reset & Test Java Path (FreesmLauncher!)
     {
         let ui_weak = ui.as_weak();
@@ -10269,7 +10391,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.5.2"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.5.3"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]
