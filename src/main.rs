@@ -803,51 +803,601 @@ fn load_asset_icon(path: &std::path::Path, is_mod: bool) -> Option<slint::Image>
     None
 }
 
-fn scan_installed_mods(instances_dir: &PathBuf, inst_id: &str) -> Vec<UiInstalledMod> {
-    let mods_dir = instances_dir
-        .join(inst_id)
-        .join(".minecraft")
-        .join("mods");
-    let mut list = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&mods_dir) {
+#[derive(Default)]
+struct ParsedAssetMeta {
+    name: String,
+    version: String,
+    authors: String,
+    description: String,
+    homepage: String,
+    loader_tag: String,
+}
+
+fn strip_mc_formatting(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        if c == '\n' || c == '\r' {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn json_text_to_string(v: &serde_json::Value) -> String {
+    if let Some(s) = v.as_str() {
+        return strip_mc_formatting(s);
+    }
+    if let Some(arr) = v.as_array() {
+        let mut buf = String::new();
+        for item in arr {
+            buf.push_str(&json_text_to_string(item));
+        }
+        return buf.trim().to_string();
+    }
+    if let Some(obj) = v.as_object() {
+        let mut buf = obj
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(strip_mc_formatting)
+            .unwrap_or_default();
+        if let Some(extra) = obj.get("extra") {
+            buf.push_str(&json_text_to_string(extra));
+        }
+        return buf.trim().to_string();
+    }
+    String::new()
+}
+
+fn extract_toml_field(s: &str, key: &str) -> String {
+    let mut in_multiline = false;
+    let mut multi_buf = String::new();
+    for line in s.lines() {
+        let trimmed = line.trim();
+        if in_multiline {
+            if let Some(end_idx) = trimmed.find("'''").or_else(|| trimmed.find("\"\"\"")) {
+                multi_buf.push_str(&trimmed[..end_idx]);
+                return multi_buf.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            if !multi_buf.is_empty() {
+                multi_buf.push(' ');
+            }
+            multi_buf.push_str(trimmed);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(rhs) = rest.strip_prefix('=') {
+                let rhs = rhs.trim();
+                if let Some(after) = rhs.strip_prefix("'''").or_else(|| rhs.strip_prefix("\"\"\"")) {
+                    if let Some(end_idx) = after.find("'''").or_else(|| after.find("\"\"\"")) {
+                        return after[..end_idx]
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                    }
+                    in_multiline = true;
+                    multi_buf.push_str(after);
+                    continue;
+                }
+                let val = rhs
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if !val.is_empty() && !val.starts_with("${") {
+                    return val.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn format_system_time_date(st: std::time::SystemTime) -> String {
+    let secs = st
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if secs <= 0 {
+        return String::new();
+    }
+    // Howard Hinnant civil-from-days algorithm (UTC date YYYY-MM-DD)
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02}", year, m, d)
+}
+
+fn extract_asset_metadata(path: &std::path::Path, sub: &str) -> ParsedAssetMeta {
+    use std::io::Read;
+    let mut meta = ParsedAssetMeta::default();
+
+    if path.is_dir() {
+        meta.loader_tag = i18n::translate_current("Папка").to_string();
+        if matches!(sub, "resourcepacks" | "datapacks") {
+            let mcmeta = path.join("pack.mcmeta");
+            if let Ok(s) = std::fs::read_to_string(&mcmeta) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    meta.description = json_text_to_string(&v["pack"]["description"]);
+                    if let Some(pf) = v["pack"]["pack_format"].as_i64() {
+                        meta.version = format!("Format {}", pf);
+                    }
+                }
+            }
+        }
+        return meta;
+    }
+
+    let Ok(file) = std::fs::File::open(path) else {
+        return meta;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return meta;
+    };
+
+    if sub == "mods" {
+        // 1. Fabric: fabric.mod.json
+        if let Ok(mut f) = archive.by_name("fabric.mod.json") {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    meta.loader_tag = "Fabric".to_string();
+                    if let Some(n) = v["name"].as_str() {
+                        meta.name = n.trim().to_string();
+                    }
+                    if let Some(ver) = v["version"].as_str() {
+                        meta.version = ver.trim().to_string();
+                    }
+                    if let Some(desc) = v["description"].as_str() {
+                        meta.description = strip_mc_formatting(desc);
+                    }
+                    if let Some(arr) = v["authors"].as_array() {
+                        let names: Vec<String> = arr
+                            .iter()
+                            .filter_map(|a| {
+                                a.as_str()
+                                    .map(|s| s.to_string())
+                                    .or_else(|| a["name"].as_str().map(|s| s.to_string()))
+                            })
+                            .take(4)
+                            .collect();
+                        meta.authors = names.join(", ");
+                    }
+                    if let Some(hp) = v["contact"]["homepage"]
+                        .as_str()
+                        .or_else(|| v["contact"]["sources"].as_str())
+                    {
+                        if hp.starts_with("http://") || hp.starts_with("https://") {
+                            meta.homepage = hp.to_string();
+                        }
+                    }
+                    return meta;
+                }
+            }
+        }
+
+        // 2. Quilt: quilt.mod.json
+        if let Ok(mut f) = archive.by_name("quilt.mod.json") {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    meta.loader_tag = "Quilt".to_string();
+                    let ql = &v["quilt_loader"];
+                    let md = &ql["metadata"];
+                    if let Some(n) = md["name"].as_str() {
+                        meta.name = n.trim().to_string();
+                    }
+                    if let Some(ver) = ql["version"].as_str() {
+                        meta.version = ver.trim().to_string();
+                    }
+                    if let Some(desc) = md["description"].as_str() {
+                        meta.description = strip_mc_formatting(desc);
+                    }
+                    if let Some(obj) = md["contributors"].as_object() {
+                        let names: Vec<String> = obj.keys().take(4).cloned().collect();
+                        meta.authors = names.join(", ");
+                    }
+                    if let Some(hp) = md["contact"]["homepage"]
+                        .as_str()
+                        .or_else(|| md["contact"]["sources"].as_str())
+                    {
+                        if hp.starts_with("http://") || hp.starts_with("https://") {
+                            meta.homepage = hp.to_string();
+                        }
+                    }
+                    return meta;
+                }
+            }
+        }
+
+        // 3. NeoForge / Forge: META-INF/neoforge.mods.toml or META-INF/mods.toml
+        for (toml_name, tag) in [
+            ("META-INF/neoforge.mods.toml", "NeoForge"),
+            ("META-INF/mods.toml", "Forge"),
+        ] {
+            let toml_text = {
+                if let Ok(mut f) = archive.by_name(toml_name) {
+                    let mut s = String::new();
+                    if f.read_to_string(&mut s).is_ok() {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(s) = toml_text {
+                meta.loader_tag = tag.to_string();
+                meta.name = extract_toml_field(&s, "displayName");
+                meta.version = extract_toml_field(&s, "version");
+                meta.authors = extract_toml_field(&s, "authors");
+                meta.description = strip_mc_formatting(&extract_toml_field(&s, "description"));
+                let url = extract_toml_field(&s, "displayURL");
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    meta.homepage = url;
+                }
+                // Fallback version from META-INF/MANIFEST.MF if ${file.jarVersion}
+                if meta.version.is_empty() {
+                    if let Ok(mut mf) = archive.by_name("META-INF/MANIFEST.MF") {
+                        let mut ms = String::new();
+                        if mf.read_to_string(&mut ms).is_ok() {
+                            for line in ms.lines() {
+                                if let Some(v) = line.strip_prefix("Implementation-Version:") {
+                                    let v = v.trim();
+                                    if !v.is_empty() {
+                                        meta.version = v.to_string();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return meta;
+            }
+        }
+
+        // 4. Legacy Forge: mcmod.info
+        if let Ok(mut f) = archive.by_name("mcmod.info") {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    let first = v
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .or_else(|| v["modList"].as_array().and_then(|a| a.first()));
+                    if let Some(m) = first {
+                        meta.loader_tag = "Forge".to_string();
+                        if let Some(n) = m["name"].as_str() {
+                            meta.name = n.trim().to_string();
+                        }
+                        if let Some(ver) = m["version"].as_str() {
+                            meta.version = ver.trim().to_string();
+                        }
+                        if let Some(desc) = m["description"].as_str() {
+                            meta.description = strip_mc_formatting(desc);
+                        }
+                        if let Some(arr) = m["authorList"].as_array().or_else(|| m["authors"].as_array()) {
+                            let names: Vec<String> = arr
+                                .iter()
+                                .filter_map(|x| x.as_str().map(String::from))
+                                .take(4)
+                                .collect();
+                            meta.authors = names.join(", ");
+                        }
+                        if let Some(url) = m["url"].as_str() {
+                            if url.starts_with("http://") || url.starts_with("https://") {
+                                meta.homepage = url.to_string();
+                            }
+                        }
+                        return meta;
+                    }
+                }
+            }
+        }
+    } else if matches!(sub, "resourcepacks" | "datapacks") {
+        meta.loader_tag = "ZIP".to_string();
+        if let Ok(mut f) = archive.by_name("pack.mcmeta") {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    meta.description = json_text_to_string(&v["pack"]["description"]);
+                    if let Some(pf) = v["pack"]["pack_format"].as_i64() {
+                        meta.version = format!("Format {}", pf);
+                    }
+                }
+            }
+        }
+    } else if sub == "shaderpacks" {
+        meta.loader_tag = "ZIP".to_string();
+    }
+
+    meta
+}
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    if path.is_file() {
+        return path.metadata().map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = std::fs::read_dir(path) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                total += e.metadata().map(|m| m.len()).unwrap_or(0);
+            } else if p.is_dir() {
+                total += dir_size_bytes(&p);
+            }
+        }
+    }
+    total
+}
+
+fn scan_installed_assets(
+    instances_dir: &PathBuf,
+    inst_id: &str,
+    sub: &str,
+    query: &str,
+    status_filter: i32,
+    sort_mode: &str,
+    selected_set: Option<&std::collections::HashSet<String>>,
+) -> Vec<UiInstalledAsset> {
+    let dir = instances_dir.join(inst_id).join(".minecraft").join(sub);
+    let is_mod = sub == "mods";
+    let q_lower = query.trim().to_lowercase();
+    let mb_unit = i18n::translate_current("МБ");
+    let kb_unit = i18n::translate_current("КБ");
+
+    struct RowSort {
+        item: UiInstalledAsset,
+        size_bytes: u64,
+        modified_secs: u64,
+    }
+
+    let mut rows: Vec<RowSort> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
             let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !fname.ends_with(".jar") && !fname.ends_with(".jar.disabled") {
+            if fname.starts_with('.') {
                 continue;
             }
+            let is_dir = path.is_dir();
+            if is_mod {
+                if !path.is_file() {
+                    continue;
+                }
+                let low = fname.to_lowercase();
+                if !low.ends_with(".jar") && !low.ends_with(".jar.disabled") {
+                    continue;
+                }
+            } else if !is_dir {
+                if !path.is_file() {
+                    continue;
+                }
+                let low = fname.to_lowercase();
+                if !low.ends_with(".zip")
+                    && !low.ends_with(".zip.disabled")
+                    && !low.ends_with(".jar")
+                    && !low.ends_with(".jar.disabled")
+                {
+                    continue;
+                }
+            }
+
             let enabled = !fname.ends_with(".disabled");
-            let display_name = fname
-                .trim_end_matches(".disabled")
-                .trim_end_matches(".jar")
-                .to_string();
-            let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            let mb_unit = i18n::translate_current("МБ");
-            let kb_unit = i18n::translate_current("КБ");
-            let size_kb = if size_bytes >= 1024 * 1024 {
+            if status_filter == 1 && !enabled {
+                continue;
+            }
+            if status_filter == 2 && enabled {
+                continue;
+            }
+
+            let parsed = extract_asset_metadata(&path, sub);
+            let fallback_name = {
+                let mut s = fname.trim_end_matches(".disabled");
+                for ext in [".jar", ".JAR", ".zip", ".ZIP"] {
+                    if let Some(stripped) = s.strip_suffix(ext) {
+                        s = stripped;
+                        break;
+                    }
+                }
+                s.to_string()
+            };
+            let display_name = if !parsed.name.is_empty() {
+                parsed.name.clone()
+            } else {
+                fallback_name
+            };
+
+            if !q_lower.is_empty() {
+                let hay = format!(
+                    "{} {} {} {} {} {}",
+                    display_name,
+                    fname,
+                    parsed.version,
+                    parsed.authors,
+                    parsed.description,
+                    parsed.loader_tag
+                )
+                .to_lowercase();
+                if !hay.contains(&q_lower) {
+                    continue;
+                }
+            }
+
+            let meta_fs = entry.metadata().ok();
+            let size_bytes = if is_dir {
+                dir_size_bytes(&path)
+            } else {
+                meta_fs.as_ref().map(|m| m.len()).unwrap_or(0)
+            };
+            let size_str = if size_bytes >= 1024 * 1024 {
                 format!("{:.1} {}", size_bytes as f64 / (1024.0 * 1024.0), mb_unit)
             } else {
                 format!("{} {}", (size_bytes / 1024).max(1), kb_unit)
             };
-            let icon_opt = load_asset_icon(&path, true);
+            let (modified_str, modified_secs) = meta_fs
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .map(|st| {
+                    let secs = st
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    (format_system_time_date(st), secs)
+                })
+                .unwrap_or_default();
+
+            let icon_opt = if is_dir {
+                let p_png = path.join("pack.png");
+                if p_png.is_file() {
+                    std::fs::read(&p_png)
+                        .ok()
+                        .and_then(|b| decode_icon_bytes_to_slint(&b))
+                } else {
+                    None
+                }
+            } else {
+                load_asset_icon(&path, is_mod)
+            };
             let has_icon = icon_opt.is_some();
-            list.push(UiInstalledMod {
-                filename: fname.into(),
-                display_name: display_name.into(),
-                enabled,
-                size_kb: size_kb.into(),
-                has_icon,
-                icon: icon_opt.unwrap_or_default(),
+            let selected = selected_set.map(|s| s.contains(fname)).unwrap_or(false);
+
+            rows.push(RowSort {
+                item: UiInstalledAsset {
+                    filename: fname.into(),
+                    display_name: display_name.into(),
+                    version: parsed.version.into(),
+                    authors: parsed.authors.into(),
+                    description: parsed.description.into(),
+                    homepage: parsed.homepage.into(),
+                    provider: "".into(),
+                    loader_tag: parsed.loader_tag.into(),
+                    size_str: size_str.into(),
+                    modified_str: modified_str.into(),
+                    enabled,
+                    selected,
+                    has_icon,
+                    icon: icon_opt.unwrap_or_default(),
+                },
+                size_bytes,
+                modified_secs,
             });
         }
     }
-    list.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
-    list
+
+    match sort_mode {
+        "По имени (Я-А)" => rows.sort_by(|a, b| {
+            b.item
+                .display_name
+                .to_lowercase()
+                .cmp(&a.item.display_name.to_lowercase())
+        }),
+        "По размеру" => rows.sort_by(|a, b| {
+            b.size_bytes.cmp(&a.size_bytes).then_with(|| {
+                a.item
+                    .display_name
+                    .to_lowercase()
+                    .cmp(&b.item.display_name.to_lowercase())
+            })
+        }),
+        "По дате" => rows.sort_by(|a, b| {
+            b.modified_secs.cmp(&a.modified_secs).then_with(|| {
+                a.item
+                    .display_name
+                    .to_lowercase()
+                    .cmp(&b.item.display_name.to_lowercase())
+            })
+        }),
+        "Сначала включённые" => rows.sort_by(|a, b| {
+            b.item.enabled.cmp(&a.item.enabled).then_with(|| {
+                a.item
+                    .display_name
+                    .to_lowercase()
+                    .cmp(&b.item.display_name.to_lowercase())
+            })
+        }),
+        _ => rows.sort_by(|a, b| {
+            a.item
+                .display_name
+                .to_lowercase()
+                .cmp(&b.item.display_name.to_lowercase())
+        }),
+    }
+
+    rows.into_iter().map(|r| r.item).collect()
+}
+
+fn scan_installed_assets_default(
+    instances_dir: &PathBuf,
+    inst_id: &str,
+    sub: &str,
+) -> Vec<UiInstalledAsset> {
+    scan_installed_assets(instances_dir, inst_id, sub, "", 0, "По имени (А-Я)", None)
+}
+
+fn apply_asset_list_to_ui(ui: &MainWindow, sub: &str, list: Vec<UiInstalledAsset>) {
+    let checked = list.iter().filter(|i| i.selected).count() as i32;
+    let cur_sel = ui.get_asset_sel_filename().to_string();
+    let active_sub = match ui.get_edit_subtab() {
+        2 => "mods",
+        3 => "resourcepacks",
+        4 => "shaderpacks",
+        5 => "datapacks",
+        _ => "",
+    };
+    if active_sub == sub {
+        ui.set_asset_checked_count(checked);
+        if !cur_sel.is_empty() {
+            if let Some(found) = list.iter().find(|i| i.filename.as_str() == cur_sel) {
+                ui.set_asset_sel_name(found.display_name.clone());
+                ui.set_asset_sel_version(found.version.clone());
+                ui.set_asset_sel_authors(found.authors.clone());
+                ui.set_asset_sel_description(found.description.clone());
+                ui.set_asset_sel_homepage(found.homepage.clone());
+                ui.set_asset_sel_loader(found.loader_tag.clone());
+                ui.set_asset_sel_size(found.size_str.clone());
+                ui.set_asset_sel_modified(found.modified_str.clone());
+                ui.set_asset_sel_enabled(found.enabled);
+                ui.set_asset_sel_has_icon(found.has_icon);
+                ui.set_asset_sel_icon(found.icon.clone());
+            } else {
+                ui.set_asset_sel_filename("".into());
+            }
+        }
+    }
+    let model = ModelRc::from(Rc::new(VecModel::from(list)));
+    match sub {
+        "mods" => ui.set_installed_mods(model),
+        "resourcepacks" => ui.set_resource_packs(model),
+        "shaderpacks" => ui.set_shader_packs(model),
+        "datapacks" => ui.set_data_packs(model),
+        _ => {}
+    }
+}
+
+fn scan_installed_mods(instances_dir: &PathBuf, inst_id: &str) -> Vec<UiInstalledAsset> {
+    scan_installed_assets_default(instances_dir, inst_id, "mods")
 }
 
 fn scan_subfolder_entries(instances_dir: &PathBuf, inst_id: &str, sub: &str) -> Vec<UiSimpleEntry> {
@@ -2144,18 +2694,17 @@ fn load_instance_into_editor(ui: &MainWindow, cfg: &LauncherConfig, data_dir: &P
     ui.set_edit_custom_close_after_launch(inst.custom_close_after_launch);
 
     let instances_dir = cfg.resolve_instances_dir(data_dir);
-    ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(scan_installed_mods(
-        &instances_dir,
-        &inst.id,
-    )))));
+    ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(
+        scan_installed_assets_default(&instances_dir, &inst.id, "mods"),
+    ))));
     ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(
-        scan_subfolder_entries(&instances_dir, &inst.id, "resourcepacks"),
+        scan_installed_assets_default(&instances_dir, &inst.id, "resourcepacks"),
     ))));
     ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(
-        scan_subfolder_entries(&instances_dir, &inst.id, "shaderpacks"),
+        scan_installed_assets_default(&instances_dir, &inst.id, "shaderpacks"),
     ))));
     ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(
-        scan_subfolder_entries(&instances_dir, &inst.id, "datapacks"),
+        scan_installed_assets_default(&instances_dir, &inst.id, "datapacks"),
     ))));
     ui.set_worlds_list(ModelRc::from(Rc::new(VecModel::from(
         build_ui_worlds_list(&instances_dir, &inst.id),
@@ -3870,16 +4419,16 @@ fn main() -> Result<()> {
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w_ic.upgrade() {
                                     ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(
-                                        scan_installed_mods(&insts_ui, &id_ui),
+                                        scan_installed_assets_default(&insts_ui, &id_ui, "mods"),
                                     ))));
                                     ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(
-                                        scan_subfolder_entries(&insts_ui, &id_ui, "resourcepacks"),
+                                        scan_installed_assets_default(&insts_ui, &id_ui, "resourcepacks"),
                                     ))));
                                     ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(
-                                        scan_subfolder_entries(&insts_ui, &id_ui, "shaderpacks"),
+                                        scan_installed_assets_default(&insts_ui, &id_ui, "shaderpacks"),
                                     ))));
                                     ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(
-                                        scan_subfolder_entries(&insts_ui, &id_ui, "datapacks"),
+                                        scan_installed_assets_default(&insts_ui, &id_ui, "datapacks"),
                                     ))));
                                 }
                             });
@@ -4210,8 +4759,14 @@ fn main() -> Result<()> {
             };
             let _ = std::fs::rename(&old_path, mods_dir.join(&new_name));
             if let Some(ui) = ui_weak.upgrade() {
-                let mods = scan_installed_mods(&instances_dir, sel_id);
-                ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(mods))));
+                if ui.get_asset_sel_filename().as_str() == fname {
+                    ui.set_asset_sel_filename(new_name.into());
+                }
+                let q = ui.get_asset_filter_query().to_string();
+                let st = ui.get_asset_status_filter();
+                let sort = ui.get_asset_sort_mode().to_string();
+                let mods = scan_installed_assets(&instances_dir, sel_id, "mods", &q, st, &sort, None);
+                apply_asset_list_to_ui(&ui, "mods", mods);
             }
         });
     }
@@ -4231,8 +4786,11 @@ fn main() -> Result<()> {
                 .join("mods");
             let _ = std::fs::remove_file(mods_dir.join(filename.as_str()));
             if let Some(ui) = ui_weak.upgrade() {
-                let mods = scan_installed_mods(&instances_dir, sel_id);
-                ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(mods))));
+                let q = ui.get_asset_filter_query().to_string();
+                let st = ui.get_asset_status_filter();
+                let sort = ui.get_asset_sort_mode().to_string();
+                let mods = scan_installed_assets(&instances_dir, sel_id, "mods", &q, st, &sort, None);
+                apply_asset_list_to_ui(&ui, "mods", mods);
             }
         });
     }
@@ -4245,8 +4803,8 @@ fn main() -> Result<()> {
             let Some(sel_id) = cfg.selected_instance_id.as_ref() else {
                 return;
             };
-            let dir = cfg
-                .resolve_instances_dir(&data_dir)
+            let instances_dir = cfg.resolve_instances_dir(&data_dir);
+            let dir = instances_dir
                 .join(sel_id)
                 .join(".minecraft")
                 .join(sub.as_str());
@@ -4258,7 +4816,18 @@ fn main() -> Result<()> {
             };
             let _ = std::fs::rename(dir.join(&fname), dir.join(&new_name));
             if let Some(ui) = ui_weak.upgrade() {
-                load_instance_into_editor(&ui, &cfg, &data_dir);
+                if matches!(sub.as_str(), "mods" | "resourcepacks" | "shaderpacks" | "datapacks") {
+                    if ui.get_asset_sel_filename().as_str() == fname {
+                        ui.set_asset_sel_filename(new_name.into());
+                    }
+                    let q = ui.get_asset_filter_query().to_string();
+                    let st = ui.get_asset_status_filter();
+                    let sort = ui.get_asset_sort_mode().to_string();
+                    let list = scan_installed_assets(&instances_dir, sel_id, sub.as_str(), &q, st, &sort, None);
+                    apply_asset_list_to_ui(&ui, sub.as_str(), list);
+                } else {
+                    load_instance_into_editor(&ui, &cfg, &data_dir);
+                }
             }
         });
     }
@@ -4271,8 +4840,8 @@ fn main() -> Result<()> {
             let Some(sel_id) = cfg.selected_instance_id.as_ref() else {
                 return;
             };
-            let target = cfg
-                .resolve_instances_dir(&data_dir)
+            let instances_dir = cfg.resolve_instances_dir(&data_dir);
+            let target = instances_dir
                 .join(sel_id)
                 .join(".minecraft")
                 .join(sub.as_str())
@@ -4283,7 +4852,15 @@ fn main() -> Result<()> {
                 let _ = std::fs::remove_file(&target);
             }
             if let Some(ui) = ui_weak.upgrade() {
-                load_instance_into_editor(&ui, &cfg, &data_dir);
+                if matches!(sub.as_str(), "mods" | "resourcepacks" | "shaderpacks" | "datapacks") {
+                    let q = ui.get_asset_filter_query().to_string();
+                    let st = ui.get_asset_status_filter();
+                    let sort = ui.get_asset_sort_mode().to_string();
+                    let list = scan_installed_assets(&instances_dir, sel_id, sub.as_str(), &q, st, &sort, None);
+                    apply_asset_list_to_ui(&ui, sub.as_str(), list);
+                } else {
+                    load_instance_into_editor(&ui, &cfg, &data_dir);
+                }
             }
         });
     }
@@ -7096,7 +7673,7 @@ fn main() -> Result<()> {
                                             AssetKind::ResourcePack => {
                                                 let _ = slint::invoke_from_event_loop(move || {
                                                     if let Some(ui) = w.upgrade() {
-                                                        let list = scan_subfolder_entries(&insts_c, &inst_id_c, "resourcepacks");
+                                                        let list = scan_installed_assets_default(&insts_c, &inst_id_c, "resourcepacks");
                                                         ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                                     }
                                                 });
@@ -7104,7 +7681,7 @@ fn main() -> Result<()> {
                                             AssetKind::Shader => {
                                                 let _ = slint::invoke_from_event_loop(move || {
                                                     if let Some(ui) = w.upgrade() {
-                                                        let list = scan_subfolder_entries(&insts_c, &inst_id_c, "shaderpacks");
+                                                        let list = scan_installed_assets_default(&insts_c, &inst_id_c, "shaderpacks");
                                                         ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                                     }
                                                 });
@@ -7112,7 +7689,7 @@ fn main() -> Result<()> {
                                             AssetKind::DataPack => {
                                                 let _ = slint::invoke_from_event_loop(move || {
                                                     if let Some(ui) = w.upgrade() {
-                                                        let list = scan_subfolder_entries(&insts_c, &inst_id_c, "datapacks");
+                                                        let list = scan_installed_assets_default(&insts_c, &inst_id_c, "datapacks");
                                                         ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                                     }
                                                 });
@@ -7590,15 +8167,15 @@ fn main() -> Result<()> {
                     if let Some(ui) = w_done.upgrade() {
                         match sub_c.as_str() {
                             "resourcepacks" => {
-                                let list = scan_subfolder_entries(&insts_c, &id_c, "resourcepacks");
+                                let list = scan_installed_assets_default(&insts_c, &id_c, "resourcepacks");
                                 ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                             }
                             "shaderpacks" => {
-                                let list = scan_subfolder_entries(&insts_c, &id_c, "shaderpacks");
+                                let list = scan_installed_assets_default(&insts_c, &id_c, "shaderpacks");
                                 ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                             }
                             "datapacks" => {
-                                let list = scan_subfolder_entries(&insts_c, &id_c, "datapacks");
+                                let list = scan_installed_assets_default(&insts_c, &id_c, "datapacks");
                                 ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                             }
                             _ => {}
@@ -7649,19 +8226,19 @@ fn main() -> Result<()> {
             if let Some(ui) = ui_weak.upgrade() {
                 match sub.as_str() {
                     "mods" => {
-                        let list = scan_installed_mods(&instances_dir, &inst_id);
+                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "mods");
                         ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(list))));
                     }
                     "resourcepacks" => {
-                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "resourcepacks");
+                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "resourcepacks");
                         ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                     }
                     "shaderpacks" => {
-                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "shaderpacks");
+                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "shaderpacks");
                         ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                     }
                     "datapacks" => {
-                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "datapacks");
+                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "datapacks");
                         ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                     }
                     _ => {}
@@ -7719,19 +8296,19 @@ fn main() -> Result<()> {
                             if let Some(ui) = w_ic.upgrade() {
                                 match sub.as_str() {
                                     "mods" => {
-                                        let list = scan_installed_mods(&instances_dir, &inst_id);
+                                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "mods");
                                         ui.set_installed_mods(ModelRc::from(Rc::new(VecModel::from(list))));
                                     }
                                     "resourcepacks" => {
-                                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "resourcepacks");
+                                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "resourcepacks");
                                         ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                     }
                                     "shaderpacks" => {
-                                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "shaderpacks");
+                                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "shaderpacks");
                                         ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                     }
                                     "datapacks" => {
-                                        let list = scan_subfolder_entries(&instances_dir, &inst_id, "datapacks");
+                                        let list = scan_installed_assets_default(&instances_dir, &inst_id, "datapacks");
                                         ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                     }
                                     _ => {}
@@ -7740,6 +8317,878 @@ fn main() -> Result<()> {
                         });
                     }
                 }
+            });
+        });
+    }
+
+    // 14a-4. Full Prism Launcher Asset Management Callbacks
+    // (Filter/Sort, Multi-select, Bulk Enable/Disable/Delete, Add Local Files,
+    //  Details Panel, Change Version, Open Page, Export List, Update Review Modal)
+    let asset_selections: Arc<Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let pending_asset_updates: Arc<Mutex<(String, Vec<crate::meta::AssetUpdateCandidate>)>> =
+        Arc::new(Mutex::new((String::new(), Vec::new())));
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let asset_selections = asset_selections.clone();
+        ui.on_filter_instance_assets(move |sub_str, query, status_filter, sort_mode| {
+            let sub = sub_str.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let sel_guard = asset_selections.lock().unwrap();
+            let sel_set = sel_guard.get(&sub);
+            let list = scan_installed_assets(
+                &instances_dir,
+                &inst_id,
+                &sub,
+                query.as_str(),
+                status_filter,
+                sort_mode.as_str(),
+                sel_set,
+            );
+            drop(sel_guard);
+            if let Some(ui) = ui_weak.upgrade() {
+                apply_asset_list_to_ui(&ui, &sub, list);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let asset_selections = asset_selections.clone();
+        ui.on_toggle_select_asset(move |sub_str, fname| {
+            let sub = sub_str.to_string();
+            let fname_s = fname.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            {
+                let mut map = asset_selections.lock().unwrap();
+                let set = map.entry(sub.clone()).or_default();
+                if !set.remove(&fname_s) {
+                    set.insert(fname_s);
+                }
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let q = ui.get_asset_filter_query().to_string();
+                let st = ui.get_asset_status_filter();
+                let sort = ui.get_asset_sort_mode().to_string();
+                let sel_guard = asset_selections.lock().unwrap();
+                let list = scan_installed_assets(
+                    &instances_dir,
+                    &inst_id,
+                    &sub,
+                    &q,
+                    st,
+                    &sort,
+                    sel_guard.get(&sub),
+                );
+                drop(sel_guard);
+                apply_asset_list_to_ui(&ui, &sub, list);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let asset_selections = asset_selections.clone();
+        ui.on_select_all_assets(move |sub_str, select_all| {
+            let sub = sub_str.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let q = ui.get_asset_filter_query().to_string();
+            let st = ui.get_asset_status_filter();
+            let sort = ui.get_asset_sort_mode().to_string();
+            let current = scan_installed_assets(&instances_dir, &inst_id, &sub, &q, st, &sort, None);
+            {
+                let mut map = asset_selections.lock().unwrap();
+                let set = map.entry(sub.clone()).or_default();
+                set.clear();
+                if select_all {
+                    for item in &current {
+                        set.insert(item.filename.to_string());
+                    }
+                }
+            }
+            let sel_guard = asset_selections.lock().unwrap();
+            let list = scan_installed_assets(
+                &instances_dir,
+                &inst_id,
+                &sub,
+                &q,
+                st,
+                &sort,
+                sel_guard.get(&sub),
+            );
+            drop(sel_guard);
+            apply_asset_list_to_ui(&ui, &sub, list);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let asset_selections = asset_selections.clone();
+        ui.on_bulk_toggle_assets(move |sub_str, enable| {
+            let sub = sub_str.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let dir = instances_dir.join(&inst_id).join(".minecraft").join(&sub);
+            let q = ui.get_asset_filter_query().to_string();
+            let st = ui.get_asset_status_filter();
+            let sort = ui.get_asset_sort_mode().to_string();
+
+            let mut map = asset_selections.lock().unwrap();
+            let selected = map.entry(sub.clone()).or_default();
+            let targets: Vec<String> = if !selected.is_empty() {
+                selected.iter().cloned().collect()
+            } else {
+                scan_installed_assets(&instances_dir, &inst_id, &sub, &q, st, &sort, None)
+                    .into_iter()
+                    .map(|i| i.filename.to_string())
+                    .collect()
+            };
+
+            let mut updated_selected = std::collections::HashSet::new();
+            let had_sel = !selected.is_empty();
+            for fname in targets {
+                let is_disabled = fname.ends_with(".disabled");
+                let new_name = if enable && is_disabled {
+                    fname.trim_end_matches(".disabled").to_string()
+                } else if !enable && !is_disabled {
+                    format!("{}.disabled", fname)
+                } else {
+                    fname.clone()
+                };
+                if new_name != fname {
+                    let _ = std::fs::rename(dir.join(&fname), dir.join(&new_name));
+                }
+                if had_sel {
+                    updated_selected.insert(new_name);
+                }
+            }
+            if had_sel {
+                *selected = updated_selected;
+            }
+            let list = scan_installed_assets(
+                &instances_dir,
+                &inst_id,
+                &sub,
+                &q,
+                st,
+                &sort,
+                Some(selected),
+            );
+            drop(map);
+            apply_asset_list_to_ui(&ui, &sub, list);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let asset_selections = asset_selections.clone();
+        let log_buf = log_buf.clone();
+        ui.on_bulk_delete_assets(move |sub_str| {
+            let sub = sub_str.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let dir = instances_dir.join(&inst_id).join(".minecraft").join(&sub);
+            let targets: Vec<String> = {
+                let mut map = asset_selections.lock().unwrap();
+                let set = map.entry(sub.clone()).or_default();
+                let v: Vec<String> = set.iter().cloned().collect();
+                set.clear();
+                v
+            };
+            let mut removed = 0usize;
+            for fname in targets {
+                let target = dir.join(&fname);
+                let ok = if target.is_dir() {
+                    std::fs::remove_dir_all(&target).is_ok()
+                } else {
+                    std::fs::remove_file(&target).is_ok()
+                };
+                if ok {
+                    removed += 1;
+                }
+            }
+            if removed > 0 {
+                append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    format!("[{}] Deleted {} selected item(s).", sub, removed),
+                );
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let q = ui.get_asset_filter_query().to_string();
+                let st = ui.get_asset_status_filter();
+                let sort = ui.get_asset_sort_mode().to_string();
+                let list = scan_installed_assets(&instances_dir, &inst_id, &sub, &q, st, &sort, None);
+                apply_asset_list_to_ui(&ui, &sub, list);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        ui.on_add_local_assets(move |sub_str| {
+            let sub = sub_str.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let ui_w = ui_weak.clone();
+            let log_b = log_buf.clone();
+            std::thread::spawn(move || {
+                let (title, label, exts): (&str, &str, &[&str]) = match sub.as_str() {
+                    "mods" => ("Выберите файлы модов (.jar)", "Mod JARs", &["jar"]),
+                    "resourcepacks" => ("Выберите ресурспаки (.zip)", "Resource Packs", &["zip"]),
+                    "shaderpacks" => ("Выберите шейдерпаки (.zip)", "Shader Packs", &["zip"]),
+                    "datapacks" => ("Выберите датапаки (.zip)", "Data Packs", &["zip"]),
+                    _ => ("Выберите файлы", "Archives", &["zip", "jar"]),
+                };
+                let picked = fs_dialogs::pick_native_files_multi(
+                    i18n::translate_current(title),
+                    label,
+                    exts,
+                );
+                if picked.is_empty() {
+                    return;
+                }
+                let target_dir = instances_dir.join(&inst_id).join(".minecraft").join(&sub);
+                let _ = std::fs::create_dir_all(&target_dir);
+                let mut copied = 0usize;
+                for src_str in picked {
+                    let src = PathBuf::from(&src_str);
+                    if let Some(fname) = src.file_name() {
+                        if std::fs::copy(&src, target_dir.join(fname)).is_ok() {
+                            copied += 1;
+                        }
+                    }
+                }
+                if copied > 0 {
+                    append_log_to_ui(
+                        &ui_w,
+                        &log_b,
+                        format!("[{}] Added {} local file(s).", sub, copied),
+                    );
+                    let insts_c = instances_dir.clone();
+                    let id_c = inst_id.clone();
+                    let sub_c = sub.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            let q = ui.get_asset_filter_query().to_string();
+                            let st = ui.get_asset_status_filter();
+                            let sort = ui.get_asset_sort_mode().to_string();
+                            let list = scan_installed_assets(&insts_c, &id_c, &sub_c, &q, st, &sort, None);
+                            apply_asset_list_to_ui(&ui, &sub_c, list);
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_inspect_asset(move |sub_str, fname| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let fname_s = fname.to_string();
+            if ui.get_asset_sel_filename().as_str() == fname_s {
+                ui.set_asset_sel_filename("".into());
+                return;
+            }
+            let model = match sub_str.as_str() {
+                "mods" => ui.get_installed_mods(),
+                "resourcepacks" => ui.get_resource_packs(),
+                "shaderpacks" => ui.get_shader_packs(),
+                "datapacks" => ui.get_data_packs(),
+                _ => return,
+            };
+            for i in 0..model.row_count() {
+                if let Some(item) = model.row_data(i) {
+                    if item.filename.as_str() == fname_s {
+                        ui.set_asset_sel_filename(item.filename);
+                        ui.set_asset_sel_name(item.display_name);
+                        ui.set_asset_sel_version(item.version);
+                        ui.set_asset_sel_authors(item.authors);
+                        ui.set_asset_sel_description(item.description);
+                        ui.set_asset_sel_homepage(item.homepage);
+                        ui.set_asset_sel_loader(item.loader_tag);
+                        ui.set_asset_sel_size(item.size_str);
+                        ui.set_asset_sel_modified(item.modified_str);
+                        ui.set_asset_sel_enabled(item.enabled);
+                        ui.set_asset_sel_has_icon(item.has_icon);
+                        ui.set_asset_sel_icon(item.icon);
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let meta_holder = meta_holder.clone();
+        let rt = rt.clone();
+        let log_buf = log_buf.clone();
+        ui.on_change_asset_version(move |sub_str, fname| {
+            let sub = sub_str.to_string();
+            let fname_s = fname.to_string();
+            let (inst_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                let inst = cfg
+                    .instances
+                    .iter()
+                    .find(|i| Some(&i.id) == cfg.selected_instance_id.as_ref())
+                    .or_else(|| cfg.instances.first())
+                    .cloned();
+                (inst, cfg.resolve_instances_dir(&data_dir))
+            };
+            let Some(inst) = inst_opt else {
+                return;
+            };
+            let file_path = instances_dir
+                .join(&inst.id)
+                .join(".minecraft")
+                .join(&sub)
+                .join(&fname_s);
+            if !file_path.is_file() {
+                append_log_to_ui(
+                    &ui_weak,
+                    &log_buf,
+                    format!("[Versions] Cannot identify directory or missing file: {}", fname_s),
+                );
+                return;
+            }
+            let kind_tag = match sub.as_str() {
+                "mods" => "mod",
+                "resourcepacks" => "resourcepack",
+                "shaderpacks" => "shader",
+                "datapacks" => "datapack",
+                _ => "mod",
+            }
+            .to_string();
+            let meta = current_meta(&meta_holder);
+            let ui_w = ui_weak.clone();
+            let log_b = log_buf.clone();
+            let mc_filter = inst.mc_version.clone();
+
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_vp_kind(kind_tag.clone().into());
+                ui.set_vp_project_id("".into());
+                ui.set_vp_project_title(fname_s.clone().into());
+                ui.set_vp_provider(i18n::translate_current("Поиск на Modrinth / CurseForge...").into());
+                ui.set_vp_replace_filename(fname_s.clone().into());
+                ui.set_vp_current_version_id("".into());
+                ui.set_vp_loading(true);
+                ui.set_vp_versions(ModelRc::from(Rc::new(VecModel::<UiAssetVersion>::default())));
+                ui.set_show_version_picker_modal(true);
+            }
+
+            rt.spawn(async move {
+                match meta.identify_installed_asset(&file_path).await {
+                    Ok(ident) => {
+                        let prov = ident.provider.clone();
+                        let pid = ident.project_id.clone();
+                        let title = ident.title.clone();
+                        let cur_vid = ident.current_version_id.clone();
+                        let w1 = ui_w.clone();
+                        let pid_u = pid.clone();
+                        let title_u = title.clone();
+                        let prov_u = prov.clone();
+                        let cur_u = cur_vid.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w1.upgrade() {
+                                ui.set_vp_project_id(pid_u.into());
+                                ui.set_vp_project_title(title_u.into());
+                                ui.set_vp_provider(prov_u.into());
+                                ui.set_vp_current_version_id(cur_u.into());
+                            }
+                        });
+                        match meta.fetch_project_versions(&prov, &pid, Some(mc_filter.as_str())).await {
+                            Ok(vers) => {
+                                let w2 = ui_w.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = w2.upgrade() {
+                                        let ui_vers: Vec<UiAssetVersion> = vers
+                                            .into_iter()
+                                            .map(|v| UiAssetVersion {
+                                                id: v.id.into(),
+                                                name: v.name.into(),
+                                                version_number: v.version_number.into(),
+                                                mc_versions: v.mc_versions.into(),
+                                                loaders: v.loaders.into(),
+                                                release_type: v.release_type.into(),
+                                                date: v.date.into(),
+                                                filename: v.filename.into(),
+                                                download_url: v.download_url.into(),
+                                            })
+                                            .collect();
+                                        ui.set_vp_versions(ModelRc::from(Rc::new(VecModel::from(ui_vers))));
+                                        ui.set_vp_loading(false);
+                                    }
+                                });
+                            }
+                            Err(e) => {
+                                let w2 = ui_w.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = w2.upgrade() {
+                                        ui.set_vp_loading(false);
+                                    }
+                                });
+                                append_log_to_ui(
+                                    &ui_w,
+                                    &log_b,
+                                    format!("[Versions] Failed to fetch versions for '{}': {}", title, e),
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("{}", e);
+                        let msg_ui = msg.clone();
+                        let w2 = ui_w.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w2.upgrade() {
+                                ui.set_vp_loading(false);
+                                ui.set_vp_provider(msg_ui.clone().into());
+                                ui.set_status_is_error(true);
+                                ui.set_status_text(msg_ui.into());
+                            }
+                        });
+                        append_log_to_ui(&ui_w, &log_b, format!("[Versions] {}: {}", fname_s, msg));
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let meta_holder = meta_holder.clone();
+        let rt = rt.clone();
+        let log_buf = log_buf.clone();
+        ui.on_open_asset_page(move |sub_str, fname, homepage| {
+            let hp = homepage.trim().to_string();
+            if hp.starts_with("http://") || hp.starts_with("https://") {
+                let _ = open::that(&hp);
+                return;
+            }
+            let sub = sub_str.to_string();
+            let fname_s = fname.to_string();
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let file_path = instances_dir
+                .join(&inst_id)
+                .join(".minecraft")
+                .join(&sub)
+                .join(&fname_s);
+            if !file_path.is_file() {
+                return;
+            }
+            let meta = current_meta(&meta_holder);
+            let ui_w = ui_weak.clone();
+            let log_b = log_buf.clone();
+            rt.spawn(async move {
+                match meta.identify_installed_asset(&file_path).await {
+                    Ok(ident) => {
+                        let url = if ident.provider == "CurseForge" {
+                            format!("https://www.curseforge.com/projects/{}", ident.project_id)
+                        } else {
+                            format!("https://modrinth.com/project/{}", ident.project_id)
+                        };
+                        let _ = open::that(&url);
+                    }
+                    Err(e) => {
+                        let msg = format!("{}: {}", fname_s, e);
+                        let msg_ui = msg.clone();
+                        let w_err = ui_w.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w_err.upgrade() {
+                                ui.set_status_is_error(false);
+                                ui.set_status_text(msg_ui.into());
+                            }
+                        });
+                        append_log_to_ui(&ui_w, &log_b, format!("[Open Page] {}", msg));
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let log_buf = log_buf.clone();
+        ui.on_export_asset_list(move |sub_str| {
+            let sub = sub_str.to_string();
+            let (inst_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                let inst = cfg
+                    .instances
+                    .iter()
+                    .find(|i| Some(&i.id) == cfg.selected_instance_id.as_ref())
+                    .cloned();
+                (inst, cfg.resolve_instances_dir(&data_dir))
+            };
+            let Some(inst) = inst_opt else {
+                return;
+            };
+            let items = scan_installed_assets_default(&instances_dir, &inst.id, &sub);
+            let mut md = format!(
+                "# {} — {} ({} items)\n\n",
+                inst.name,
+                sub,
+                items.len()
+            );
+            for it in &items {
+                let status = if it.enabled { "enabled" } else { "disabled" };
+                if !it.version.is_empty() {
+                    md.push_str(&format!(
+                        "- **{}** (`{}`) — `{}` [{}]\n",
+                        it.display_name, it.version, it.filename, status
+                    ));
+                } else {
+                    md.push_str(&format!(
+                        "- **{}** — `{}` [{}]\n",
+                        it.display_name, it.filename, status
+                    ));
+                }
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.invoke_copy_to_clipboard_native(md.into());
+                ui.set_status_is_error(false);
+                ui.set_status_text(
+                    format!(
+                        "{}: {} ({})",
+                        i18n::translate_current("Список скопирован в буфер обмена"),
+                        sub,
+                        items.len()
+                    )
+                    .into(),
+                );
+            }
+            append_log_to_ui(
+                &ui_weak,
+                &log_buf,
+                format!("[Export] Copied {} list ({} items) to clipboard.", sub, items.len()),
+            );
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let meta_holder = meta_holder.clone();
+        let rt = rt.clone();
+        let log_buf = log_buf.clone();
+        let pending_updates = pending_asset_updates.clone();
+        ui.on_check_asset_updates_modal(move |sub_str| {
+            let sub = sub_str.to_string();
+            let cfg_snap = config.lock().unwrap().clone();
+            let Some(inst) = cfg_snap
+                .instances
+                .iter()
+                .find(|i| Some(&i.id) == cfg_snap.selected_instance_id.as_ref())
+                .cloned()
+            else {
+                return;
+            };
+            let instances_dir = cfg_snap.resolve_instances_dir(&data_dir);
+            let target_dir = instances_dir.join(&inst.id).join(".minecraft").join(&sub);
+
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_asset_update_sub(sub.clone().into());
+                ui.set_asset_update_loading(true);
+                ui.set_asset_update_applying(false);
+                ui.set_asset_update_summary(
+                    format!("{} • MC {}", inst.name, inst.mc_version).into(),
+                );
+                ui.set_asset_update_items(ModelRc::from(Rc::new(VecModel::<UiAssetUpdateItem>::default())));
+                ui.set_asset_update_selected_count(0);
+                ui.set_show_asset_update_modal(true);
+            }
+
+            let meta = current_meta(&meta_holder);
+            let ui_w = ui_weak.clone();
+            let log_b = log_buf.clone();
+            let pending_c = pending_updates.clone();
+            let mc_ver = inst.mc_version.clone();
+            let loader = inst.loader.clone();
+
+            rt.spawn(async move {
+                match meta.check_asset_updates(&target_dir, &sub, &mc_ver, &loader).await {
+                    Ok(report) => {
+                        let count = report.updates.len();
+                        let ui_items: Vec<UiAssetUpdateItem> = report
+                            .updates
+                            .iter()
+                            .map(|u| UiAssetUpdateItem {
+                                old_filename: u.old_filename.clone().into(),
+                                display_name: u.display_name.clone().into(),
+                                provider: u.provider.clone().into(),
+                                current_version: u.current_version.clone().into(),
+                                new_version: u.new_version.clone().into(),
+                                release_type: u.release_type.clone().into(),
+                                selected: true,
+                            })
+                            .collect();
+                        {
+                            let mut guard = pending_c.lock().unwrap();
+                            *guard = (sub.clone(), report.updates);
+                        }
+                        let summary = format!(
+                            "{}: {} • {}: {} • {}: {}",
+                            i18n::translate_current("Обновлений"),
+                            count,
+                            i18n::translate_current("Актуально"),
+                            report.up_to_date,
+                            i18n::translate_current("Локальных"),
+                            report.unrecognized
+                        );
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                ui.set_asset_update_items(ModelRc::from(Rc::new(VecModel::from(ui_items))));
+                                ui.set_asset_update_selected_count(count as i32);
+                                ui.set_asset_update_summary(summary.into());
+                                ui.set_asset_update_loading(false);
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        let err = format!("{}", e);
+                        let err_ui = err.clone();
+                        let w_err = ui_w.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w_err.upgrade() {
+                                ui.set_asset_update_loading(false);
+                                ui.set_asset_update_summary(err_ui.into());
+                            }
+                        });
+                        append_log_to_ui(
+                            &ui_w,
+                            &log_b,
+                            format!("[Update Check] Error ({}): {}", sub, err),
+                        );
+                    }
+                }
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_toggle_update_candidate(move |idx| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let model = ui.get_asset_update_items();
+            let mut items = Vec::with_capacity(model.row_count());
+            let mut sel_count = 0i32;
+            for i in 0..model.row_count() {
+                if let Some(mut it) = model.row_data(i) {
+                    if i as i32 == idx {
+                        it.selected = !it.selected;
+                    }
+                    if it.selected {
+                        sel_count += 1;
+                    }
+                    items.push(it);
+                }
+            }
+            ui.set_asset_update_items(ModelRc::from(Rc::new(VecModel::from(items))));
+            ui.set_asset_update_selected_count(sel_count);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_select_all_update_candidates(move |val| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let model = ui.get_asset_update_items();
+            let mut items = Vec::with_capacity(model.row_count());
+            for i in 0..model.row_count() {
+                if let Some(mut it) = model.row_data(i) {
+                    it.selected = val;
+                    items.push(it);
+                }
+            }
+            let sel_count = if val { items.len() as i32 } else { 0 };
+            ui.set_asset_update_items(ModelRc::from(Rc::new(VecModel::from(items))));
+            ui.set_asset_update_selected_count(sel_count);
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let config = config.clone();
+        let data_dir = data_dir.clone();
+        let meta_holder = meta_holder.clone();
+        let rt = rt.clone();
+        let log_buf = log_buf.clone();
+        let pending_updates = pending_asset_updates.clone();
+        ui.on_apply_selected_updates(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let model = ui.get_asset_update_items();
+            let mut chosen_files = std::collections::HashSet::new();
+            for i in 0..model.row_count() {
+                if let Some(it) = model.row_data(i) {
+                    if it.selected {
+                        chosen_files.insert(it.old_filename.to_string());
+                    }
+                }
+            }
+            if chosen_files.is_empty() {
+                return;
+            }
+            let (sub, selected_candidates): (String, Vec<crate::meta::AssetUpdateCandidate>) = {
+                let guard = pending_updates.lock().unwrap();
+                let list = guard
+                    .1
+                    .iter()
+                    .filter(|c| chosen_files.contains(&c.old_filename))
+                    .cloned()
+                    .collect();
+                (guard.0.clone(), list)
+            };
+            if selected_candidates.is_empty() {
+                return;
+            }
+            let (sel_id_opt, instances_dir) = {
+                let cfg = config.lock().unwrap();
+                (
+                    cfg.selected_instance_id.clone(),
+                    cfg.resolve_instances_dir(&data_dir),
+                )
+            };
+            let Some(inst_id) = sel_id_opt else {
+                return;
+            };
+            let target_dir = instances_dir.join(&inst_id).join(".minecraft").join(&sub);
+            ui.set_asset_update_applying(true);
+
+            let meta = current_meta(&meta_holder);
+            let ui_w = ui_weak.clone();
+            let log_b = log_buf.clone();
+            rt.spawn(async move {
+                let w_log = ui_w.clone();
+                let lb_log = log_b.clone();
+                let res = meta
+                    .apply_selected_asset_updates(&target_dir, &selected_candidates, move |msg| {
+                        append_log_to_ui(&w_log, &lb_log, msg);
+                    })
+                    .await;
+                let w_done = ui_w.clone();
+                let insts_c = instances_dir.clone();
+                let id_c = inst_id.clone();
+                let sub_c = sub.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w_done.upgrade() {
+                        let q = ui.get_asset_filter_query().to_string();
+                        let st = ui.get_asset_status_filter();
+                        let sort = ui.get_asset_sort_mode().to_string();
+                        let list = scan_installed_assets(&insts_c, &id_c, &sub_c, &q, st, &sort, None);
+                        apply_asset_list_to_ui(&ui, &sub_c, list);
+                        ui.set_asset_update_applying(false);
+                        ui.set_show_asset_update_modal(false);
+                        if let Ok(n) = res {
+                            ui.set_status_is_error(false);
+                            ui.set_status_text(
+                                format!(
+                                    "{}: {}",
+                                    i18n::translate_current("Обновлено элементов"),
+                                    n
+                                )
+                                .into(),
+                            );
+                        }
+                    }
+                });
             });
         });
     }
@@ -8546,6 +9995,8 @@ fn main() -> Result<()> {
                 ui.set_vp_project_id(pid.clone().into());
                 ui.set_vp_project_title(title_s.clone().into());
                 ui.set_vp_provider(prov.clone().into());
+                ui.set_vp_replace_filename("".into());
+                ui.set_vp_current_version_id("".into());
                 ui.set_vp_loading(true);
                 ui.set_vp_versions(ModelRc::from(Rc::new(VecModel::<UiAssetVersion>::default())));
                 ui.set_show_version_picker_modal(true);
@@ -8717,6 +10168,16 @@ fn main() -> Result<()> {
                 return;
             }
 
+            let replace_filename = ui_weak
+                .upgrade()
+                .map(|u| {
+                    let rf = u.get_vp_replace_filename().to_string();
+                    u.set_vp_replace_filename("".into());
+                    u.set_vp_current_version_id("".into());
+                    rf
+                })
+                .unwrap_or_default();
+
             let (inst_opt, instances_dir) = {
                 let cfg = config.lock().unwrap();
                 let inst = cfg
@@ -8754,7 +10215,23 @@ fn main() -> Result<()> {
                                         let _ = extract_world_zip(&tmp_zip, &target_dir, &title_str);
                                         let _ = tokio::fs::remove_file(&tmp_zip).await;
                                     } else {
-                                        let _ = tokio::fs::write(target_dir.join(&filename), &bytes).await;
+                                        let was_disabled = !replace_filename.is_empty()
+                                            && replace_filename.ends_with(".disabled");
+                                        let final_fname = if was_disabled && !filename.ends_with(".disabled") {
+                                            format!("{}.disabled", filename)
+                                        } else {
+                                            filename.clone()
+                                        };
+                                        let new_path = target_dir.join(&final_fname);
+                                        if tokio::fs::write(&new_path, &bytes).await.is_ok()
+                                            && !replace_filename.is_empty()
+                                            && replace_filename != final_fname
+                                        {
+                                            let old_path = target_dir.join(&replace_filename);
+                                            if old_path.is_file() {
+                                                let _ = tokio::fs::remove_file(&old_path).await;
+                                            }
+                                        }
                                     }
                                     let w = ui_weak.clone();
                                     let insts_c = instances_dir.clone();
@@ -8771,7 +10248,7 @@ fn main() -> Result<()> {
                                         AssetKind::ResourcePack => {
                                             let _ = slint::invoke_from_event_loop(move || {
                                                 if let Some(ui) = w.upgrade() {
-                                                    let list = scan_subfolder_entries(&insts_c, &inst_id_c, "resourcepacks");
+                                                    let list = scan_installed_assets_default(&insts_c, &inst_id_c, "resourcepacks");
                                                     ui.set_resource_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                                 }
                                             });
@@ -8779,7 +10256,7 @@ fn main() -> Result<()> {
                                         AssetKind::Shader => {
                                             let _ = slint::invoke_from_event_loop(move || {
                                                 if let Some(ui) = w.upgrade() {
-                                                    let list = scan_subfolder_entries(&insts_c, &inst_id_c, "shaderpacks");
+                                                    let list = scan_installed_assets_default(&insts_c, &inst_id_c, "shaderpacks");
                                                     ui.set_shader_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                                 }
                                             });
@@ -8787,7 +10264,7 @@ fn main() -> Result<()> {
                                         AssetKind::DataPack => {
                                             let _ = slint::invoke_from_event_loop(move || {
                                                 if let Some(ui) = w.upgrade() {
-                                                    let list = scan_subfolder_entries(&insts_c, &inst_id_c, "datapacks");
+                                                    let list = scan_installed_assets_default(&insts_c, &inst_id_c, "datapacks");
                                                     ui.set_data_packs(ModelRc::from(Rc::new(VecModel::from(list))));
                                                 }
                                             });

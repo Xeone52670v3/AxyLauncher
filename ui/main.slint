@@ -392,6 +392,33 @@ export struct UiInstalledMod {
     icon: image,
 }
 
+export struct UiInstalledAsset {
+    filename: string,
+    display_name: string,
+    version: string,
+    authors: string,
+    description: string,
+    homepage: string,
+    provider: string,
+    loader_tag: string,
+    size_str: string,
+    modified_str: string,
+    enabled: bool,
+    selected: bool,
+    has_icon: bool,
+    icon: image,
+}
+
+export struct UiAssetUpdateItem {
+    old_filename: string,
+    display_name: string,
+    provider: string,
+    current_version: string,
+    new_version: string,
+    release_type: string,
+    selected: bool,
+}
+
 export struct UiSimpleEntry {
     filename: string,
     name: string,
@@ -1845,14 +1872,16 @@ component AssetDownloaderPane inherits VerticalLayout {
             for item in root.results : Rectangle {
                 height: 70px;
                 border-radius: 16px;
-                background: M3.surface-low;
+                background: dl-row-ta.has-hover ? M3.surface-high : M3.surface-low;
                 border-width: 1px;
-                border-color: M3.outline-variant;
+                border-color: dl-row-ta.has-hover ? M3.primary.with-alpha(0.55) : M3.outline-variant;
+                animate background, border-color { duration: M3.animations-enabled ? 150ms : 0ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                dl-row-ta := TouchArea { }
                 HorizontalLayout {
                     padding: 12px;
-                    spacing: 10px;
-                    alignment: space-between;
+                    spacing: 12px;
                     Rectangle {
+                        horizontal-stretch: 0;
                         width: 44px;
                         height: 44px;
                         y: (parent.height - self.height) / 2;
@@ -1872,8 +1901,9 @@ component AssetDownloaderPane inherits VerticalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         alignment: center;
-                        Text { text: item.title + " • " + item.author + " (" + item.provider + ")"; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; }
-                        Text { text: item.description; color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                        spacing: 2px;
+                        Text { text: item.title + " • " + item.author + " (" + item.provider + ")"; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; horizontal-alignment: left; }
+                        Text { text: item.description; color: M3.on-surface-variant; font-size: 11px; overflow: elide; horizontal-alignment: left; }
                     }
                     HorizontalLayout {
                         horizontal-stretch: 0;
@@ -1891,6 +1921,470 @@ component AssetDownloaderPane inherits VerticalLayout {
                             clicked => { root.install(item.project_id, item.title, item.provider); }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// PRISM LAUNCHER FULL-FEATURED INSTALLED ASSET MANAGER (Mods / RP / Shaders / DP)
+// ============================================================================
+component PrismAssetListPane inherits VerticalLayout {
+    in property <string> sub-kind: "mods";
+    in property <string> fallback-icon-svg: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z";
+    in property <[UiInstalledAsset]> items: [];
+    in property <bool> show-file-sizes: true;
+    in-out property <string> filter-query: "";
+    in-out property <int> status-filter: 0; // 0=Все, 1=Включённые, 2=Отключённые
+    in-out property <string> sort-mode: "По имени (А-Я)";
+    in property <[string]> sort-options: ["По имени (А-Я)", "По имени (Я-А)", "По размеру", "По дате", "Сначала включённые"];
+    in property <int> checked-count: 0;
+
+    // Selected item details panel (Prism-style bottom metadata bar)
+    in property <string> sel-filename: "";
+    in property <string> sel-name: "";
+    in property <string> sel-version: "";
+    in property <string> sel-authors: "";
+    in property <string> sel-description: "";
+    in property <string> sel-homepage: "";
+    in property <string> sel-loader: "";
+    in property <string> sel-size: "";
+    in property <string> sel-modified: "";
+    in property <bool> sel-enabled: true;
+    in property <bool> sel-has-icon: false;
+    in property <image> sel-icon;
+
+    callback filter-changed(string, int, string);
+    callback toggle-enabled(string);
+    callback toggle-selected(string);
+    callback select-all(bool);
+    callback bulk-toggle(bool);
+    callback bulk-delete();
+    callback inspect-item(string);
+    callback change-version(string);
+    callback open-page(string, string);
+    callback delete-item(string);
+
+    width: 100%;
+    height: 100%;
+    spacing: 10px;
+
+    // 1. Prism-style Filter + Sort + Bulk Actions Toolbar
+    Rectangle {
+        vertical-stretch: 0;
+        border-radius: 16px;
+        background: M3.surface-low;
+        border-width: 1px;
+        border-color: M3.outline-variant;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                M3TextField {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text <=> root.filter-query;
+                    placeholder: Tr.t("Фильтр по названию, файлу, автору, версии...");
+                    edited(q) => { root.filter-changed(q, root.status-filter, root.sort-mode); }
+                    accepted => { root.filter-changed(root.filter-query, root.status-filter, root.sort-mode); }
+                }
+                Rectangle {
+                    horizontal-stretch: 0;
+                    y: (parent.height - self.height) / 2;
+                    height: 36px;
+                    border-radius: 18px * M3.radius-scale;
+                    background: M3.surface-high;
+                    border-width: 1px;
+                    border-color: M3.outline-variant;
+
+                    Rectangle {
+                        y: 2px;
+                        height: 32px;
+                        border-radius: 16px * M3.radius-scale;
+                        background: M3.primary-container;
+                        border-width: 1.5px;
+                        border-color: M3.primary;
+                        x: root.status-filter == 1 ? st-pill-1.x : (root.status-filter == 2 ? st-pill-2.x : st-pill-0.x);
+                        width: root.status-filter == 1 ? st-pill-1.width : (root.status-filter == 2 ? st-pill-2.width : st-pill-0.width);
+                        animate x, width { duration: M3.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                    }
+
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        st-pill-0 := M3Chip {
+                            managed-pill: true;
+                            text: Tr.t("Все");
+                            selected: root.status-filter == 0;
+                            clicked => { root.status-filter = 0; root.filter-changed(root.filter-query, 0, root.sort-mode); }
+                        }
+                        st-pill-1 := M3Chip {
+                            managed-pill: true;
+                            text: Tr.t("Вкл");
+                            selected: root.status-filter == 1;
+                            clicked => { root.status-filter = 1; root.filter-changed(root.filter-query, 1, root.sort-mode); }
+                        }
+                        st-pill-2 := M3Chip {
+                            managed-pill: true;
+                            text: Tr.t("Выкл");
+                            selected: root.status-filter == 2;
+                            clicked => { root.status-filter = 2; root.filter-changed(root.filter-query, 2, root.sort-mode); }
+                        }
+                    }
+                }
+                M3Dropdown {
+                    horizontal-stretch: 0;
+                    width: 190px;
+                    current-value <=> root.sort-mode;
+                    options: root.sort-options;
+                    selected(v) => { root.sort-mode = v; root.filter-changed(root.filter-query, root.status-filter, v); }
+                }
+            }
+
+            // Bulk actions row (Select All / Enable / Disable / Delete)
+            HorizontalLayout {
+                spacing: 6px;
+                M3Chip {
+                    horizontal-stretch: 0;
+                    text: root.checked-count > 0 && root.checked-count == root.items.length
+                        ? Tr.t("Снять выделение")
+                        : Tr.t("Выбрать все");
+                    selected: root.checked-count > 0;
+                    clicked => {
+                        root.select-all(!(root.checked-count > 0 && root.checked-count == root.items.length));
+                    }
+                }
+                if root.checked-count > 0 : Text {
+                    horizontal-stretch: 0;
+                    text: Tr.t("Выбрано") + ": " + root.checked-count;
+                    color: M3.primary;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                M3Chip {
+                    horizontal-stretch: 0;
+                    text: root.checked-count > 0 ? Tr.t("Включить выбранные") : Tr.t("Включить все");
+                    clicked => { root.bulk-toggle(true); }
+                }
+                M3Chip {
+                    horizontal-stretch: 0;
+                    text: root.checked-count > 0 ? Tr.t("Отключить выбранные") : Tr.t("Отключить все");
+                    clicked => { root.bulk-toggle(false); }
+                }
+                if root.checked-count > 0 : M3Chip {
+                    horizontal-stretch: 0;
+                    text: Tr.t("Удалить выбранные");
+                    clicked => { root.bulk-delete(); }
+                }
+            }
+        }
+    }
+
+    // 2. Installed Items List
+    Rectangle {
+        vertical-stretch: 1;
+        background: transparent;
+
+        if root.items.length == 0 : Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 16px;
+            background: M3.surface-low;
+            border-width: 1px;
+            border-color: M3.outline-variant;
+            Text {
+                text: root.filter-query != "" || root.status-filter != 0
+                    ? Tr.t("Ничего не найдено по фильтру")
+                    : Tr.t("Список пуст — нажмите «Скачать» или «Добавить файл»");
+                color: M3.on-surface-variant;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.items.length > 0 : M3ScrollView {
+            width: 100%;
+            height: 100%;
+            content-spacing: 6px;
+            for item in root.items : Rectangle {
+                height: 62px;
+                border-radius: 15px;
+                background: item.filename == root.sel-filename
+                    ? M3.primary-container.with-alpha(0.38)
+                    : (item.selected ? M3.surface-high : (row-ta.has-hover ? M3.surface-high.with-alpha(0.75) : M3.surface-low));
+                border-width: item.filename == root.sel-filename ? 1.5px : 1px;
+                border-color: item.filename == root.sel-filename
+                    ? M3.primary
+                    : (row-ta.has-hover ? M3.primary.with-alpha(0.45) : (item.enabled ? M3.outline-variant : M3.error.with-alpha(0.35)));
+                opacity: item.enabled ? 1.0 : 0.68;
+                animate background, border-color, opacity { duration: M3.animations-enabled ? 160ms : 0ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+
+                row-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.inspect-item(item.filename); }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 10px;
+
+                    // Multi-select checkbox
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        width: 20px;
+                        height: 20px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: item.selected ? M3.primary : (chk-ta.has-hover ? M3.primary.with-alpha(0.15) : transparent);
+                        border-width: 1.5px;
+                        border-color: item.selected || chk-ta.has-hover ? M3.primary : M3.outline;
+                        animate background, border-color { duration: M3.animations-enabled ? 140ms : 0ms; }
+                        Path {
+                            width: 12px;
+                            height: 12px;
+                            x: 4px;
+                            y: 4px;
+                            commands: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+                            fill: M3.on-primary;
+                            opacity: item.selected ? 1.0 : 0.0;
+                            animate opacity { duration: M3.animations-enabled ? 140ms : 0ms; }
+                        }
+                        chk-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-selected(item.filename); }
+                        }
+                    }
+
+                    // Enable / Disable switch
+                    M3Switch {
+                        horizontal-stretch: 0;
+                        y: (parent.height - self.height) / 2;
+                        checked: item.enabled;
+                        toggled => { root.toggle-enabled(item.filename); }
+                    }
+
+                    // Icon
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        width: 38px;
+                        height: 38px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 10px;
+                        background: M3.surface-high;
+                        border-width: 1px;
+                        border-color: M3.outline-variant;
+                        clip: true;
+                        if item.has_icon : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: item.icon;
+                            image-fit: cover;
+                        }
+                        if !item.has_icon : Path {
+                            width: 20px;
+                            height: 20px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            commands: root.fallback-icon-svg;
+                            fill: M3.on-surface-variant;
+                        }
+                    }
+
+                    // Name + Version + Loader + Subtitle (left-aligned, fills available space)
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 2px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 0;
+                                text: item.display_name;
+                                color: item.enabled ? M3.on-surface : M3.outline;
+                                font-size: 13px;
+                                font-weight: 700;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            if item.version != "" : Rectangle {
+                                horizontal-stretch: 0;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 9px;
+                                background: M3.surface-high;
+                                border-width: 1px;
+                                border-color: M3.outline-variant;
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text {
+                                        text: item.version;
+                                        color: M3.on-surface-variant;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if item.loader_tag != "" : Rectangle {
+                                horizontal-stretch: 0;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 9px;
+                                background: M3.primary-container.with-alpha(0.55);
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+                                    Text {
+                                        text: item.loader_tag;
+                                        color: M3.on-primary-container;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                        }
+
+                        Text {
+                            text: (item.authors != "" ? (item.authors + " • ") : "")
+                                + (root.show-file-sizes && item.size_str != "" ? (item.size_str + " • ") : "")
+                                + (item.modified_str != "" ? (item.modified_str + " • ") : "")
+                                + (item.enabled ? Tr.t("Включён") : Tr.t("Отключён"));
+                            color: M3.on-surface-variant;
+                            font-size: 11px;
+                            overflow: elide;
+                            horizontal-alignment: left;
+                        }
+                    }
+
+                    // Per-item Prism action buttons
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 6px;
+                        M3Chip {
+                            y: (parent.height - self.height) / 2;
+                            text: Tr.t("Версия");
+                            clicked => { root.change-version(item.filename); }
+                        }
+                        M3Chip {
+                            y: (parent.height - self.height) / 2;
+                            text: Tr.t("Страница");
+                            clicked => { root.open-page(item.filename, item.homepage); }
+                        }
+                        M3Chip {
+                            y: (parent.height - self.height) / 2;
+                            text: Tr.t("Удалить");
+                            clicked => { root.delete-item(item.filename); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Prism-style Selected Item Details Panel (Animated Bottom Info Bar)
+    Rectangle {
+        vertical-stretch: 0;
+        height: root.sel-filename != "" ? 78px : 0px;
+        opacity: root.sel-filename != "" ? 1.0 : 0.0;
+        visible: self.height > 1px;
+        clip: true;
+        border-radius: 16px;
+        background: M3.surface-low;
+        border-width: root.sel-filename != "" ? 1px : 0px;
+        border-color: M3.primary.with-alpha(0.45);
+        animate height { duration: M3.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+
+            Rectangle {
+                horizontal-stretch: 0;
+                width: 48px;
+                height: 48px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 12px;
+                background: M3.surface-high;
+                border-width: 1px;
+                border-color: M3.outline-variant;
+                clip: true;
+                if root.sel-has-icon : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.sel-icon;
+                    image-fit: cover;
+                }
+                if !root.sel-has-icon : Path {
+                    width: 22px;
+                    height: 22px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    commands: root.fallback-icon-svg;
+                    fill: M3.on-surface-variant;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 3px;
+                alignment: center;
+
+                Text {
+                    text: root.sel-name
+                        + (root.sel-version != "" ? (" • " + root.sel-version) : "")
+                        + (root.sel-loader != "" ? (" [" + root.sel-loader + "]") : "");
+                    color: M3.on-surface;
+                    font-size: 13px;
+                    font-weight: 800;
+                    overflow: elide;
+                    horizontal-alignment: left;
+                }
+                if root.sel-description != "" : Text {
+                    text: root.sel-description;
+                    color: M3.on-surface-variant;
+                    font-size: 11px;
+                    overflow: elide;
+                    horizontal-alignment: left;
+                }
+                Text {
+                    text: Tr.t("Файл") + ": " + root.sel-filename
+                        + (root.sel-authors != "" ? (" • " + Tr.t("Автор") + ": " + root.sel-authors) : "")
+                        + (root.sel-size != "" ? (" • " + root.sel-size) : "")
+                        + (root.sel-modified != "" ? (" • " + root.sel-modified) : "");
+                    color: M3.outline;
+                    font-size: 10px;
+                    overflow: elide;
+                    horizontal-alignment: left;
+                }
+            }
+
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 6px;
+                M3Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: Tr.t("Сменить версию");
+                    clicked => { root.change-version(root.sel-filename); }
+                }
+                M3Chip {
+                    y: (parent.height - self.height) / 2;
+                    text: Tr.t("Открыть страницу");
+                    clicked => { root.open-page(root.sel-filename, root.sel-homepage); }
                 }
             }
         }
@@ -2183,15 +2677,57 @@ export component MainWindow inherits Window {
     in-out property <bool> edit-custom-close-after-launch: false;
 
     // Mods / ResourcePacks / Shaders / DataPacks / Worlds / Screenshots
-    in-out property <[UiInstalledMod]> installed-mods: [];
-    in-out property <[UiSimpleEntry]> resource-packs: [];
-    in-out property <[UiSimpleEntry]> shader-packs: [];
-    in-out property <[UiSimpleEntry]> data-packs: [];
+    in-out property <[UiInstalledAsset]> installed-mods: [];
+    in-out property <[UiInstalledAsset]> resource-packs: [];
+    in-out property <[UiInstalledAsset]> shader-packs: [];
+    in-out property <[UiInstalledAsset]> data-packs: [];
     in-out property <[UiWorldEntry]> worlds-list: [];
     in-out property <[UiServerEntry]> servers-list: [];
     in-out property <string> new-server-name: "";
     in-out property <string> new-server-ip: "";
     in-out property <[UiSimpleEntry]> screenshots-list: [];
+
+    // Prism-style Installed Asset Filter / Sort / Selection / Details state
+    in-out property <string> asset-filter-query: "";
+    in-out property <int> asset-status-filter: 0;
+    in-out property <string> asset-sort-mode: "По имени (А-Я)";
+    in-out property <int> asset-checked-count: 0;
+    in-out property <string> asset-sel-filename: "";
+    in-out property <string> asset-sel-name: "";
+    in-out property <string> asset-sel-version: "";
+    in-out property <string> asset-sel-authors: "";
+    in-out property <string> asset-sel-description: "";
+    in-out property <string> asset-sel-homepage: "";
+    in-out property <string> asset-sel-loader: "";
+    in-out property <string> asset-sel-size: "";
+    in-out property <string> asset-sel-modified: "";
+    in-out property <bool> asset-sel-enabled: true;
+    in-out property <bool> asset-sel-has-icon: false;
+    in-out property <image> asset-sel-icon;
+
+    // Prism-style Update Review Modal (Mods / ResourcePacks / Shaders / DataPacks)
+    in-out property <bool> show-asset-update-modal: false;
+    in-out property <string> asset-update-sub: "mods";
+    in-out property <bool> asset-update-loading: false;
+    in-out property <bool> asset-update-applying: false;
+    in-out property <string> asset-update-summary: "";
+    in-out property <[UiAssetUpdateItem]> asset-update-items: [];
+    in-out property <int> asset-update-selected-count: 0;
+
+    callback add-local-assets(string);
+    callback filter-instance-assets(string, string, int, string);
+    callback toggle-select-asset(string, string);
+    callback select-all-assets(string, bool);
+    callback bulk-toggle-assets(string, bool);
+    callback bulk-delete-assets(string);
+    callback inspect-asset(string, string);
+    callback change-asset-version(string, string);
+    callback open-asset-page(string, string, string);
+    callback export-asset-list(string);
+    callback check-asset-updates-modal(string);
+    callback toggle-update-candidate(int);
+    callback select-all-update-candidates(bool);
+    callback apply-selected-updates();
 
     in-out property <bool> show-mod-downloader: false;
     in-out property <int> mod-dl-provider: 0;
@@ -2629,6 +3165,8 @@ export component MainWindow inherits Window {
     in-out property <string> vp-project-id: "";
     in-out property <string> vp-project-title: "";
     in-out property <string> vp-provider: "";
+    in-out property <string> vp-replace-filename: "";
+    in-out property <string> vp-current-version-id: "";
     in-out property <bool> vp-loading: false;
     in-out property <[UiAssetVersion]> vp-versions: [];
     callback open-asset-versions(string, string, string, string);
@@ -3837,10 +4375,10 @@ export component MainWindow inherits Window {
                                         active: root.edit-subtab == 10;
                                         clicked => { root.edit-subtab = 10; root.refresh-instance-modpack-versions(); }
                                     }
-                                    ed-btn-2 := M3ToolbarButton { managed-pill: true; text: Tr.t("Моды (") + root.installed-mods.length + ")"; svg-path: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"; active: root.edit-subtab == 2; clicked => { root.edit-subtab = 2; } }
-                                    ed-btn-3 := M3ToolbarButton { managed-pill: true; text: Tr.t("Ресурспаки (") + root.resource-packs.length + ")"; svg-path: "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9-4.03-9-9-9z"; active: root.edit-subtab == 3; clicked => { root.edit-subtab = 3; } }
-                                    ed-btn-4 := M3ToolbarButton { managed-pill: true; text: Tr.t("Шейдеры (") + root.shader-packs.length + ")"; svg-path: "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zM12 6c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6z"; active: root.edit-subtab == 4; clicked => { root.edit-subtab = 4; } }
-                                    ed-btn-5 := M3ToolbarButton { managed-pill: true; text: Tr.t("Датапаки (") + root.data-packs.length + ")"; svg-path: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-4H6v-2h12v2z"; active: root.edit-subtab == 5; clicked => { root.edit-subtab = 5; } }
+                                    ed-btn-2 := M3ToolbarButton { managed-pill: true; text: Tr.t("Моды (") + root.installed-mods.length + ")"; svg-path: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"; active: root.edit-subtab == 2; clicked => { root.edit-subtab = 2; root.asset-filter-query = ""; root.asset-status-filter = 0; root.asset-sel-filename = ""; root.asset-checked-count = 0; root.filter-instance-assets("mods", "", 0, root.asset-sort-mode); } }
+                                    ed-btn-3 := M3ToolbarButton { managed-pill: true; text: Tr.t("Ресурспаки (") + root.resource-packs.length + ")"; svg-path: "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9-4.03-9-9-9z"; active: root.edit-subtab == 3; clicked => { root.edit-subtab = 3; root.asset-filter-query = ""; root.asset-status-filter = 0; root.asset-sel-filename = ""; root.asset-checked-count = 0; root.filter-instance-assets("resourcepacks", "", 0, root.asset-sort-mode); } }
+                                    ed-btn-4 := M3ToolbarButton { managed-pill: true; text: Tr.t("Шейдеры (") + root.shader-packs.length + ")"; svg-path: "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zM12 6c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6z"; active: root.edit-subtab == 4; clicked => { root.edit-subtab = 4; root.asset-filter-query = ""; root.asset-status-filter = 0; root.asset-sel-filename = ""; root.asset-checked-count = 0; root.filter-instance-assets("shaderpacks", "", 0, root.asset-sort-mode); } }
+                                    ed-btn-5 := M3ToolbarButton { managed-pill: true; text: Tr.t("Датапаки (") + root.data-packs.length + ")"; svg-path: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-4H6v-2h12v2z"; active: root.edit-subtab == 5; clicked => { root.edit-subtab = 5; root.asset-filter-query = ""; root.asset-status-filter = 0; root.asset-sel-filename = ""; root.asset-checked-count = 0; root.filter-instance-assets("datapacks", "", 0, root.asset-sort-mode); } }
                                     ed-btn-6 := M3ToolbarButton { managed-pill: true; text: Tr.t("Миры (") + root.worlds-list.length + ")"; svg-path: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93z"; active: root.edit-subtab == 6; clicked => { root.edit-subtab = 6; } }
                                     ed-btn-11 := M3ToolbarButton { managed-pill: true; text: Tr.t("Серверы (") + root.servers-list.length + ")"; svg-path: "M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z"; active: root.edit-subtab == 11; clicked => { root.edit-subtab = 11; } }
                                     ed-btn-7 := M3ToolbarButton { managed-pill: true; text: Tr.t("Скриншоты (") + root.screenshots-list.length + ")"; svg-path: "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"; active: root.edit-subtab == 7; clicked => { root.edit-subtab = 7; } }
@@ -4354,28 +4892,54 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // EDIT 2: MODS (MODRINTH + CURSEFORGE)
+                    // EDIT 2: MODS (FULL PRISM LAUNCHER FUNCTIONALITY + MODRINTH / CURSEFORGE)
                     if root.edit-subtab == 2 : VerticalLayout {
                         width: 100%;
                         height: 100%;
                         padding: 20px;
-                        spacing: 12px;
+                        spacing: 10px;
                         HorizontalLayout {
-                            alignment: space-between;
-                            Text { text: root.show-mod-downloader ? Tr.t("Скачать моды (Modrinth / CurseForge)") : Tr.t("Установленные моды (") + root.installed-mods.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.show-mod-downloader ? Tr.t("Скачать моды (Modrinth / CurseForge)") : Tr.t("Установленные моды (") + root.installed-mods.length + ")";
+                                color: M3.on-surface;
+                                font-size: 18px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                             HorizontalLayout {
-                                spacing: 8px;
+                                horizontal-stretch: 0;
+                                spacing: 6px;
                                 M3Chip {
                                     text: Tr.t("Обновить");
                                     svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
                                     clicked => { root.refresh-instance-assets("mods"); }
                                 }
                                 M3Chip {
-                                    text: Tr.t("Обновить версии");
-                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
-                                    clicked => { root.update-installed-mods(); }
+                                    text: Tr.t("Добавить файл");
+                                    svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+                                    clicked => { root.add-local-assets("mods"); }
                                 }
-                                M3Chip { text: Tr.t("Папка mods"); clicked => { root.open-instance-subfolder("mods"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновления");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.check-asset-updates-modal("mods"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Экспорт");
+                                    clicked => { root.export-asset-list("mods"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Конфиги");
+                                    clicked => { root.open-instance-subfolder("config"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Папка");
+                                    clicked => { root.open-instance-subfolder("mods"); }
+                                }
                                 M3PrimaryButton {
                                     btn-height: 36px;
                                     text: root.show-mod-downloader ? Tr.t("К списку модов") : Tr.t("Скачать моды");
@@ -4394,64 +4958,45 @@ export component MainWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: transparent;
-                            if !root.show-mod-downloader : M3ScrollView {
-                                width: 100%;
-                                height: 100%;
-                                content-spacing: 8px;
-                                for m in root.installed-mods : Rectangle {
-                                    height: 58px;
-                                    border-radius: 16px;
-                                    background: M3.surface-low;
-                                    border-width: 1px;
-                                    border-color: m.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        alignment: space-between;
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: m.enabled; toggled => { root.toggle-installed-mod(m.filename); } }
-                                            Rectangle {
-                                                width: 38px;
-                                                height: 38px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: 10px;
-                                                background: M3.surface-high;
-                                                border-width: 1px;
-                                                border-color: M3.outline-variant;
-                                                clip: true;
-                                                if m.has_icon : Image {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    source: m.icon;
-                                                    image-fit: cover;
-                                                }
-                                                if !m.has_icon : Path {
-                                                    width: 20px;
-                                                    height: 20px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    commands: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z";
-                                                    fill: M3.on-surface-variant;
-                                                }
-                                            }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Text { text: m.display_name; color: m.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text {
-                                                    text: root.setting-show-mod-file-sizes
-                                                        ? (m.size_kb + (m.enabled ? Tr.t(" • Включён") : Tr.t(" • Отключён")))
-                                                        : (m.enabled ? Tr.t("Включён") : Tr.t("Отключён"));
-                                                    color: M3.on-surface-variant;
-                                                    font-size: 11px;
-                                                }
-                                            }
-                                        }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-installed-mod(m.filename); } }
-                                    }
-                                }
+                            PrismAssetListPane {
+                                opacity: !root.show-mod-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
+                                sub-kind: "mods";
+                                fallback-icon-svg: "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z";
+                                items: root.installed-mods;
+                                show-file-sizes: root.setting-show-mod-file-sizes;
+                                filter-query <=> root.asset-filter-query;
+                                status-filter <=> root.asset-status-filter;
+                                sort-mode <=> root.asset-sort-mode;
+                                checked-count: root.asset-checked-count;
+                                sel-filename: root.asset-sel-filename;
+                                sel-name: root.asset-sel-name;
+                                sel-version: root.asset-sel-version;
+                                sel-authors: root.asset-sel-authors;
+                                sel-description: root.asset-sel-description;
+                                sel-homepage: root.asset-sel-homepage;
+                                sel-loader: root.asset-sel-loader;
+                                sel-size: root.asset-sel-size;
+                                sel-modified: root.asset-sel-modified;
+                                sel-enabled: root.asset-sel-enabled;
+                                sel-has-icon: root.asset-sel-has-icon;
+                                sel-icon: root.asset-sel-icon;
+                                filter-changed(q, st, sort) => { root.filter-instance-assets("mods", q, st, sort); }
+                                toggle-enabled(f) => { root.toggle-installed-mod(f); }
+                                toggle-selected(f) => { root.toggle-select-asset("mods", f); }
+                                select-all(v) => { root.select-all-assets("mods", v); }
+                                bulk-toggle(en) => { root.bulk-toggle-assets("mods", en); }
+                                bulk-delete => { root.bulk-delete-assets("mods"); }
+                                inspect-item(f) => { root.inspect-asset("mods", f); }
+                                change-version(f) => { root.change-asset-version("mods", f); }
+                                open-page(f, url) => { root.open-asset-page("mods", f, url); }
+                                delete-item(f) => { root.delete-installed-mod(f); }
                             }
-                            if root.show-mod-downloader : AssetDownloaderPane {
+                            AssetDownloaderPane {
+                                opacity: root.show-mod-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
                                 provider-idx <=> root.mod-dl-provider;
                                 query <=> root.mod-search-query;
                                 placeholder: Tr.t("Поиск модов (пусто — популярные)...");
@@ -4482,28 +5027,50 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // EDIT 3: RESOURCE PACKS (MODRINTH + CURSEFORGE)
+                    // EDIT 3: RESOURCE PACKS (FULL PRISM LAUNCHER FUNCTIONALITY + MODRINTH / CURSEFORGE)
                     if root.edit-subtab == 3 : VerticalLayout {
                         width: 100%;
                         height: 100%;
                         padding: 20px;
-                        spacing: 12px;
+                        spacing: 10px;
                         HorizontalLayout {
-                            alignment: space-between;
-                            Text { text: root.show-rp-downloader ? Tr.t("Скачать ресурспаки (Modrinth / CurseForge)") : Tr.t("Ресурспаки (") + root.resource-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.show-rp-downloader ? Tr.t("Скачать ресурспаки (Modrinth / CurseForge)") : Tr.t("Ресурспаки (") + root.resource-packs.length + ")";
+                                color: M3.on-surface;
+                                font-size: 18px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                             HorizontalLayout {
-                                spacing: 8px;
+                                horizontal-stretch: 0;
+                                spacing: 6px;
                                 M3Chip {
                                     text: Tr.t("Обновить");
                                     svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
                                     clicked => { root.refresh-instance-assets("resourcepacks"); }
                                 }
                                 M3Chip {
-                                    text: Tr.t("Обновить версии");
-                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
-                                    clicked => { root.update-instance-assets("resourcepacks"); }
+                                    text: Tr.t("Добавить файл");
+                                    svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+                                    clicked => { root.add-local-assets("resourcepacks"); }
                                 }
-                                M3Chip { text: Tr.t("Папка resourcepacks"); clicked => { root.open-instance-subfolder("resourcepacks"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновления");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.check-asset-updates-modal("resourcepacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Экспорт");
+                                    clicked => { root.export-asset-list("resourcepacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Папка");
+                                    clicked => { root.open-instance-subfolder("resourcepacks"); }
+                                }
                                 M3PrimaryButton {
                                     btn-height: 36px;
                                     text: root.show-rp-downloader ? Tr.t("К списку ресурспаков") : Tr.t("Скачать ресурспаки");
@@ -4522,58 +5089,45 @@ export component MainWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: transparent;
-                            if !root.show-rp-downloader : M3ScrollView {
-                                width: 100%;
-                                height: 100%;
-                                content-spacing: 8px;
-                                for rp in root.resource-packs : Rectangle {
-                                    height: 58px;
-                                    border-radius: 16px;
-                                    background: M3.surface-low;
-                                    border-width: 1px;
-                                    border-color: rp.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        alignment: space-between;
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: rp.enabled; toggled => { root.toggle-instance-asset("resourcepacks", rp.filename); } }
-                                            Rectangle {
-                                                width: 38px;
-                                                height: 38px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: 10px;
-                                                background: M3.surface-high;
-                                                border-width: 1px;
-                                                border-color: M3.outline-variant;
-                                                clip: true;
-                                                if rp.has_icon : Image {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    source: rp.icon;
-                                                    image-fit: cover;
-                                                }
-                                                if !rp.has_icon : Path {
-                                                    width: 20px;
-                                                    height: 20px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    commands: "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9-4.03-9-9-9z";
-                                                    fill: M3.on-surface-variant;
-                                                }
-                                            }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Text { text: rp.name; color: rp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: rp.detail; color: M3.on-surface-variant; font-size: 11px; }
-                                            }
-                                        }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("resourcepacks", rp.filename); } }
-                                    }
-                                }
+                            PrismAssetListPane {
+                                opacity: !root.show-rp-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
+                                sub-kind: "resourcepacks";
+                                fallback-icon-svg: "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9-4.03-9-9-9z";
+                                items: root.resource-packs;
+                                show-file-sizes: root.setting-show-mod-file-sizes;
+                                filter-query <=> root.asset-filter-query;
+                                status-filter <=> root.asset-status-filter;
+                                sort-mode <=> root.asset-sort-mode;
+                                checked-count: root.asset-checked-count;
+                                sel-filename: root.asset-sel-filename;
+                                sel-name: root.asset-sel-name;
+                                sel-version: root.asset-sel-version;
+                                sel-authors: root.asset-sel-authors;
+                                sel-description: root.asset-sel-description;
+                                sel-homepage: root.asset-sel-homepage;
+                                sel-loader: root.asset-sel-loader;
+                                sel-size: root.asset-sel-size;
+                                sel-modified: root.asset-sel-modified;
+                                sel-enabled: root.asset-sel-enabled;
+                                sel-has-icon: root.asset-sel-has-icon;
+                                sel-icon: root.asset-sel-icon;
+                                filter-changed(q, st, sort) => { root.filter-instance-assets("resourcepacks", q, st, sort); }
+                                toggle-enabled(f) => { root.toggle-instance-asset("resourcepacks", f); }
+                                toggle-selected(f) => { root.toggle-select-asset("resourcepacks", f); }
+                                select-all(v) => { root.select-all-assets("resourcepacks", v); }
+                                bulk-toggle(en) => { root.bulk-toggle-assets("resourcepacks", en); }
+                                bulk-delete => { root.bulk-delete-assets("resourcepacks"); }
+                                inspect-item(f) => { root.inspect-asset("resourcepacks", f); }
+                                change-version(f) => { root.change-asset-version("resourcepacks", f); }
+                                open-page(f, url) => { root.open-asset-page("resourcepacks", f, url); }
+                                delete-item(f) => { root.delete-instance-asset("resourcepacks", f); }
                             }
-                            if root.show-rp-downloader : AssetDownloaderPane {
+                            AssetDownloaderPane {
+                                opacity: root.show-rp-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
                                 provider-idx <=> root.rp-dl-provider;
                                 query <=> root.rp-search-query;
                                 placeholder: Tr.t("Поиск текстурпаков (пусто — популярные)...");
@@ -4604,28 +5158,50 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // EDIT 4: SHADERS (MODRINTH + CURSEFORGE)
+                    // EDIT 4: SHADERS (FULL PRISM LAUNCHER FUNCTIONALITY + MODRINTH / CURSEFORGE)
                     if root.edit-subtab == 4 : VerticalLayout {
                         width: 100%;
                         height: 100%;
                         padding: 20px;
-                        spacing: 12px;
+                        spacing: 10px;
                         HorizontalLayout {
-                            alignment: space-between;
-                            Text { text: root.show-shader-downloader ? Tr.t("Скачать шейдерпаки (Modrinth / CurseForge)") : Tr.t("Шейдерпаки (") + root.shader-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.show-shader-downloader ? Tr.t("Скачать шейдерпаки (Modrinth / CurseForge)") : Tr.t("Шейдерпаки (") + root.shader-packs.length + ")";
+                                color: M3.on-surface;
+                                font-size: 18px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                             HorizontalLayout {
-                                spacing: 8px;
+                                horizontal-stretch: 0;
+                                spacing: 6px;
                                 M3Chip {
                                     text: Tr.t("Обновить");
                                     svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
                                     clicked => { root.refresh-instance-assets("shaderpacks"); }
                                 }
                                 M3Chip {
-                                    text: Tr.t("Обновить версии");
-                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
-                                    clicked => { root.update-instance-assets("shaderpacks"); }
+                                    text: Tr.t("Добавить файл");
+                                    svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+                                    clicked => { root.add-local-assets("shaderpacks"); }
                                 }
-                                M3Chip { text: Tr.t("Папка shaderpacks"); clicked => { root.open-instance-subfolder("shaderpacks"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновления");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.check-asset-updates-modal("shaderpacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Экспорт");
+                                    clicked => { root.export-asset-list("shaderpacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Папка");
+                                    clicked => { root.open-instance-subfolder("shaderpacks"); }
+                                }
                                 M3PrimaryButton {
                                     btn-height: 36px;
                                     text: root.show-shader-downloader ? Tr.t("К списку шейдерпаков") : Tr.t("Скачать шейдерпаки");
@@ -4644,58 +5220,45 @@ export component MainWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: transparent;
-                            if !root.show-shader-downloader : M3ScrollView {
-                                width: 100%;
-                                height: 100%;
-                                content-spacing: 8px;
-                                for sp in root.shader-packs : Rectangle {
-                                    height: 58px;
-                                    border-radius: 16px;
-                                    background: M3.surface-low;
-                                    border-width: 1px;
-                                    border-color: sp.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        alignment: space-between;
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: sp.enabled; toggled => { root.toggle-instance-asset("shaderpacks", sp.filename); } }
-                                            Rectangle {
-                                                width: 38px;
-                                                height: 38px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: 10px;
-                                                background: M3.surface-high;
-                                                border-width: 1px;
-                                                border-color: M3.outline-variant;
-                                                clip: true;
-                                                if sp.has_icon : Image {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    source: sp.icon;
-                                                    image-fit: cover;
-                                                }
-                                                if !sp.has_icon : Path {
-                                                    width: 20px;
-                                                    height: 20px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    commands: "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zM12 6c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6z";
-                                                    fill: M3.on-surface-variant;
-                                                }
-                                            }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Text { text: sp.name; color: sp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: sp.detail; color: M3.on-surface-variant; font-size: 11px; }
-                                            }
-                                        }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("shaderpacks", sp.filename); } }
-                                    }
-                                }
+                            PrismAssetListPane {
+                                opacity: !root.show-shader-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
+                                sub-kind: "shaderpacks";
+                                fallback-icon-svg: "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zM12 6c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6z";
+                                items: root.shader-packs;
+                                show-file-sizes: root.setting-show-mod-file-sizes;
+                                filter-query <=> root.asset-filter-query;
+                                status-filter <=> root.asset-status-filter;
+                                sort-mode <=> root.asset-sort-mode;
+                                checked-count: root.asset-checked-count;
+                                sel-filename: root.asset-sel-filename;
+                                sel-name: root.asset-sel-name;
+                                sel-version: root.asset-sel-version;
+                                sel-authors: root.asset-sel-authors;
+                                sel-description: root.asset-sel-description;
+                                sel-homepage: root.asset-sel-homepage;
+                                sel-loader: root.asset-sel-loader;
+                                sel-size: root.asset-sel-size;
+                                sel-modified: root.asset-sel-modified;
+                                sel-enabled: root.asset-sel-enabled;
+                                sel-has-icon: root.asset-sel-has-icon;
+                                sel-icon: root.asset-sel-icon;
+                                filter-changed(q, st, sort) => { root.filter-instance-assets("shaderpacks", q, st, sort); }
+                                toggle-enabled(f) => { root.toggle-instance-asset("shaderpacks", f); }
+                                toggle-selected(f) => { root.toggle-select-asset("shaderpacks", f); }
+                                select-all(v) => { root.select-all-assets("shaderpacks", v); }
+                                bulk-toggle(en) => { root.bulk-toggle-assets("shaderpacks", en); }
+                                bulk-delete => { root.bulk-delete-assets("shaderpacks"); }
+                                inspect-item(f) => { root.inspect-asset("shaderpacks", f); }
+                                change-version(f) => { root.change-asset-version("shaderpacks", f); }
+                                open-page(f, url) => { root.open-asset-page("shaderpacks", f, url); }
+                                delete-item(f) => { root.delete-instance-asset("shaderpacks", f); }
                             }
-                            if root.show-shader-downloader : AssetDownloaderPane {
+                            AssetDownloaderPane {
+                                opacity: root.show-shader-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
                                 provider-idx <=> root.shader-dl-provider;
                                 query <=> root.shader-search-query;
                                 placeholder: Tr.t("Поиск шейдеров (пусто — популярные)...");
@@ -4726,28 +5289,50 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // EDIT 5: DATA PACKS (MODRINTH + CURSEFORGE)
+                    // EDIT 5: DATA PACKS (FULL PRISM LAUNCHER FUNCTIONALITY + MODRINTH / CURSEFORGE)
                     if root.edit-subtab == 5 : VerticalLayout {
                         width: 100%;
                         height: 100%;
                         padding: 20px;
-                        spacing: 12px;
+                        spacing: 10px;
                         HorizontalLayout {
-                            alignment: space-between;
-                            Text { text: root.show-dp-downloader ? Tr.t("Скачать датапаки (Modrinth / CurseForge)") : Tr.t("Датапаки (") + root.data-packs.length + ")"; color: M3.on-surface; font-size: 18px; font-weight: 800; vertical-alignment: center; }
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.show-dp-downloader ? Tr.t("Скачать датапаки (Modrinth / CurseForge)") : Tr.t("Датапаки (") + root.data-packs.length + ")";
+                                color: M3.on-surface;
+                                font-size: 18px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                             HorizontalLayout {
-                                spacing: 8px;
+                                horizontal-stretch: 0;
+                                spacing: 6px;
                                 M3Chip {
                                     text: Tr.t("Обновить");
                                     svg-path: "M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
                                     clicked => { root.refresh-instance-assets("datapacks"); }
                                 }
                                 M3Chip {
-                                    text: Tr.t("Обновить версии");
-                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
-                                    clicked => { root.update-instance-assets("datapacks"); }
+                                    text: Tr.t("Добавить файл");
+                                    svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+                                    clicked => { root.add-local-assets("datapacks"); }
                                 }
-                                M3Chip { text: Tr.t("Папка datapacks"); clicked => { root.open-instance-subfolder("datapacks"); } }
+                                M3Chip {
+                                    text: Tr.t("Обновления");
+                                    svg-path: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+                                    clicked => { root.check-asset-updates-modal("datapacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Экспорт");
+                                    clicked => { root.export-asset-list("datapacks"); }
+                                }
+                                M3Chip {
+                                    text: Tr.t("Папка");
+                                    clicked => { root.open-instance-subfolder("datapacks"); }
+                                }
                                 M3PrimaryButton {
                                     btn-height: 36px;
                                     text: root.show-dp-downloader ? Tr.t("К списку датапаков") : Tr.t("Скачать датапаки");
@@ -4766,58 +5351,45 @@ export component MainWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: transparent;
-                            if !root.show-dp-downloader : M3ScrollView {
-                                width: 100%;
-                                height: 100%;
-                                content-spacing: 8px;
-                                for dp in root.data-packs : Rectangle {
-                                    height: 58px;
-                                    border-radius: 16px;
-                                    background: M3.surface-low;
-                                    border-width: 1px;
-                                    border-color: dp.enabled ? M3.outline-variant : M3.error.with-alpha(0.35);
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        alignment: space-between;
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            M3Switch { y: (parent.height - self.height) / 2; checked: dp.enabled; toggled => { root.toggle-instance-asset("datapacks", dp.filename); } }
-                                            Rectangle {
-                                                width: 38px;
-                                                height: 38px;
-                                                y: (parent.height - self.height) / 2;
-                                                border-radius: 10px;
-                                                background: M3.surface-high;
-                                                border-width: 1px;
-                                                border-color: M3.outline-variant;
-                                                clip: true;
-                                                if dp.has_icon : Image {
-                                                    width: 100%;
-                                                    height: 100%;
-                                                    source: dp.icon;
-                                                    image-fit: cover;
-                                                }
-                                                if !dp.has_icon : Path {
-                                                    width: 20px;
-                                                    height: 20px;
-                                                    x: (parent.width - self.width) / 2;
-                                                    y: (parent.height - self.height) / 2;
-                                                    commands: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-4H6v-2h12v2z";
-                                                    fill: M3.on-surface-variant;
-                                                }
-                                            }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Text { text: dp.name; color: dp.enabled ? M3.on-surface : M3.outline; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: dp.detail; color: M3.on-surface-variant; font-size: 11px; }
-                                            }
-                                        }
-                                        M3Chip { y: (parent.height - self.height) / 2; text: Tr.t("Удалить"); clicked => { root.delete-instance-asset("datapacks", dp.filename); } }
-                                    }
-                                }
+                            PrismAssetListPane {
+                                opacity: !root.show-dp-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
+                                sub-kind: "datapacks";
+                                fallback-icon-svg: "M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-4H6v-2h12v2z";
+                                items: root.data-packs;
+                                show-file-sizes: root.setting-show-mod-file-sizes;
+                                filter-query <=> root.asset-filter-query;
+                                status-filter <=> root.asset-status-filter;
+                                sort-mode <=> root.asset-sort-mode;
+                                checked-count: root.asset-checked-count;
+                                sel-filename: root.asset-sel-filename;
+                                sel-name: root.asset-sel-name;
+                                sel-version: root.asset-sel-version;
+                                sel-authors: root.asset-sel-authors;
+                                sel-description: root.asset-sel-description;
+                                sel-homepage: root.asset-sel-homepage;
+                                sel-loader: root.asset-sel-loader;
+                                sel-size: root.asset-sel-size;
+                                sel-modified: root.asset-sel-modified;
+                                sel-enabled: root.asset-sel-enabled;
+                                sel-has-icon: root.asset-sel-has-icon;
+                                sel-icon: root.asset-sel-icon;
+                                filter-changed(q, st, sort) => { root.filter-instance-assets("datapacks", q, st, sort); }
+                                toggle-enabled(f) => { root.toggle-instance-asset("datapacks", f); }
+                                toggle-selected(f) => { root.toggle-select-asset("datapacks", f); }
+                                select-all(v) => { root.select-all-assets("datapacks", v); }
+                                bulk-toggle(en) => { root.bulk-toggle-assets("datapacks", en); }
+                                bulk-delete => { root.bulk-delete-assets("datapacks"); }
+                                inspect-item(f) => { root.inspect-asset("datapacks", f); }
+                                change-version(f) => { root.change-asset-version("datapacks", f); }
+                                open-page(f, url) => { root.open-asset-page("datapacks", f, url); }
+                                delete-item(f) => { root.delete-instance-asset("datapacks", f); }
                             }
-                            if root.show-dp-downloader : AssetDownloaderPane {
+                            AssetDownloaderPane {
+                                opacity: root.show-dp-downloader ? 1.0 : 0.0;
+                                visible: self.opacity > 0.01;
+                                animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
                                 provider-idx <=> root.dp-dl-provider;
                                 query <=> root.dp-search-query;
                                 placeholder: Tr.t("Поиск датапаков (пусто — популярные)...");
@@ -9403,14 +9975,16 @@ export component MainWindow inherits Window {
                                     for pack in root.modpack-search-results : Rectangle {
                                         height: 68px;
                                         border-radius: 14px;
-                                        background: M3.surface;
+                                        background: mp-row-ta.has-hover ? M3.surface-high : M3.surface;
                                         border-width: 1px;
-                                        border-color: M3.outline-variant;
+                                        border-color: mp-row-ta.has-hover ? M3.primary.with-alpha(0.55) : M3.outline-variant;
+                                        animate background, border-color { duration: M3.animations-enabled ? 150ms : 0ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+                                        mp-row-ta := TouchArea { }
                                         HorizontalLayout {
                                             padding: 10px;
-                                            spacing: 10px;
-                                            alignment: space-between;
+                                            spacing: 12px;
                                             Rectangle {
+                                                horizontal-stretch: 0;
                                                 width: 44px;
                                                 height: 44px;
                                                 y: (parent.height - self.height) / 2;
@@ -9430,8 +10004,9 @@ export component MainWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 min-width: 0px;
                                                 alignment: center;
-                                                Text { text: pack.title + " • " + pack.provider + " (MC " + pack.mc_version + ")"; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; }
-                                                Text { text: pack.description; color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                                                spacing: 2px;
+                                                Text { text: pack.title + " • " + pack.provider + " (MC " + pack.mc_version + ")"; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; horizontal-alignment: left; }
+                                                Text { text: pack.description; color: M3.on-surface-variant; font-size: 11px; overflow: elide; horizontal-alignment: left; }
                                             }
                                             HorizontalLayout {
                                                 horizontal-stretch: 0;
@@ -11538,17 +12113,23 @@ export component MainWindow inherits Window {
     // ========================================================================
     // VERSION PICKER MODAL (MODS / MODPACKS / RESOURCEPACKS / SHADERS / DATAPACKS / WORLDS)
     // ========================================================================
-    if root.show-version-picker-modal : Rectangle {
+    // PRISM-STYLE ASSET UPDATE REVIEW MODAL (Mods / ResourcePacks / Shaders / DataPacks)
+    // ========================================================================
+    Rectangle {
         width: 100%;
         height: 100%;
         background: #000000B0;
+        opacity: root.show-asset-update-modal ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
         TouchArea { }
 
         Rectangle {
-            width: min(parent.width - 40px, 680px);
-            height: min(parent.height - 40px, 560px);
+            width: min(parent.width - 40px, 720px);
+            height: min(parent.height - 40px, 580px);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + (root.show-asset-update-modal ? 0px : 18px);
+            animate y { duration: M3.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
             background: M3.surface;
             border-radius: 26px;
             border-width: 1.5px;
@@ -11559,15 +12140,197 @@ export component MainWindow inherits Window {
                 spacing: 12px;
 
                 HorizontalLayout {
-                    alignment: space-between;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+                        Text { text: Tr.t("Проверка обновлений") + " (" + root.asset-update-sub + ")"; color: M3.on-surface; font-size: 16px; font-weight: 800; overflow: elide; }
+                        Text { text: root.asset-update-summary; color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                    }
+                    M3Chip { horizontal-stretch: 0; text: Tr.t("Закрыть"); clicked => { root.show-asset-update-modal = false; } }
+                }
+
+                if root.asset-update-loading : Rectangle {
+                    vertical-stretch: 1;
+                    background: M3.surface-low;
+                    border-radius: 18px;
+                    border-width: 1px;
+                    border-color: M3.outline-variant;
+                    Text {
+                        text: Tr.t("Проверка обновлений на Modrinth и CurseForge...");
+                        color: M3.on-surface-variant;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if !root.asset-update-loading && root.asset-update-items.length == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: M3.surface-low;
+                    border-radius: 18px;
+                    border-width: 1px;
+                    border-color: M3.outline-variant;
+                    Text {
+                        text: Tr.t("Все установленные элементы уже обновлены!");
+                        color: M3.primary;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if !root.asset-update-loading && root.asset-update-items.length > 0 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        M3Chip {
+                            horizontal-stretch: 0;
+                            text: Tr.t("Выбрать все");
+                            clicked => { root.select-all-update-candidates(true); }
+                        }
+                        M3Chip {
+                            horizontal-stretch: 0;
+                            text: Tr.t("Снять выделение");
+                            clicked => { root.select-all-update-candidates(false); }
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        Text {
+                            horizontal-stretch: 0;
+                            text: Tr.t("Выбрано") + ": " + root.asset-update-selected-count + " / " + root.asset-update-items.length;
+                            color: M3.primary;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: M3.surface-low;
+                        border-radius: 18px;
+                        border-width: 1px;
+                        border-color: M3.outline-variant;
+
+                        M3ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content-padding: 8px;
+                            content-spacing: 6px;
+                            for upd[uidx] in root.asset-update-items : Rectangle {
+                                height: 60px;
+                                border-radius: 14px;
+                                background: upd-ta.has-hover ? M3.surface-high : M3.surface;
+                                border-width: 1px;
+                                border-color: upd.selected ? M3.primary.with-alpha(0.6) : (upd-ta.has-hover ? M3.primary.with-alpha(0.35) : M3.outline-variant);
+                                animate background, border-color { duration: M3.animations-enabled ? 140ms : 0ms; }
+                                upd-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-update-candidate(uidx); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    Rectangle {
+                                        horizontal-stretch: 0;
+                                        width: 20px;
+                                        height: 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 6px;
+                                        background: upd.selected ? M3.primary : transparent;
+                                        border-width: 1.5px;
+                                        border-color: upd.selected ? M3.primary : M3.outline;
+                                        animate background, border-color { duration: M3.animations-enabled ? 140ms : 0ms; }
+                                        Path {
+                                            width: 12px;
+                                            height: 12px;
+                                            x: 4px;
+                                            y: 4px;
+                                            commands: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+                                            fill: M3.on-primary;
+                                            opacity: upd.selected ? 1.0 : 0.0;
+                                            animate opacity { duration: M3.animations-enabled ? 140ms : 0ms; }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text { text: upd.display_name + " (" + upd.provider + ")"; color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; horizontal-alignment: left; }
+                                        Text { text: upd.current_version + "  →  " + upd.new_version + " • " + upd.release_type; color: M3.primary; font-size: 11px; overflow: elide; horizontal-alignment: left; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        M3Chip {
+                            horizontal-stretch: 0;
+                            text: Tr.t("Отмена");
+                            clicked => { root.show-asset-update-modal = false; }
+                        }
+                        M3PrimaryButton {
+                            horizontal-stretch: 0;
+                            btn-height: 38px;
+                            text: root.asset-update-applying
+                                ? Tr.t("Обновление...")
+                                : (Tr.t("Обновить выбранные") + " (" + root.asset-update-selected-count + ")");
+                            clicked => {
+                                if !root.asset-update-applying && root.asset-update-selected-count > 0 {
+                                    root.apply-selected-updates();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000B0;
+        opacity: root.show-version-picker-modal ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: M3.animations-enabled ? 180ms : 0ms; }
+        TouchArea { }
+
+        Rectangle {
+            width: min(parent.width - 40px, 680px);
+            height: min(parent.height - 40px, 560px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + (root.show-version-picker-modal ? 0px : 18px);
+            animate y { duration: M3.animations-enabled ? 220ms : 0ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+            background: M3.surface;
+            border-radius: 26px;
+            border-width: 1.5px;
+            border-color: M3.primary;
+
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
                     VerticalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         spacing: 2px;
                         Text { text: Tr.t("Выбор версии") + ": " + root.vp-project-title; color: M3.on-surface; font-size: 16px; font-weight: 800; overflow: elide; }
-                        Text { text: root.vp-provider; color: M3.on-surface-variant; font-size: 11px; }
+                        Text { text: root.vp-provider + (root.vp-replace-filename != "" ? (" • " + Tr.t("Замена") + ": " + root.vp-replace-filename) : ""); color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
                     }
-                    M3Chip { text: Tr.t("Закрыть"); clicked => { root.show-version-picker-modal = false; } }
+                    M3Chip { horizontal-stretch: 0; text: Tr.t("Закрыть"); clicked => { root.show-version-picker-modal = false; root.vp-replace-filename = ""; root.vp-current-version-id = ""; } }
                 }
 
                 if root.vp-loading : Text {
@@ -11591,27 +12354,28 @@ export component MainWindow inherits Window {
                         for v in root.vp-versions : Rectangle {
                             height: 60px;
                             border-radius: 14px;
-                            background: M3.surface;
-                            border-width: 1px;
-                            border-color: M3.outline-variant;
+                            background: vp-row-ta.has-hover ? M3.surface-high : M3.surface;
+                            border-width: v.id == root.vp-current-version-id && root.vp-current-version-id != "" ? 1.5px : 1px;
+                            border-color: v.id == root.vp-current-version-id && root.vp-current-version-id != "" ? M3.primary : (vp-row-ta.has-hover ? M3.primary.with-alpha(0.45) : M3.outline-variant);
+                            animate background, border-color { duration: M3.animations-enabled ? 140ms : 0ms; }
+                            vp-row-ta := TouchArea { }
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
-                                alignment: space-between;
                                 spacing: 10px;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
                                     alignment: center;
                                     spacing: 2px;
-                                    Text { text: v.name + (v.version_number != "" && v.version_number != v.name ? " (" + v.version_number + ")" : ""); color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; }
-                                    Text { text: v.mc_versions + (v.loaders != "" ? " • " + v.loaders : "") + (v.release_type != "" ? " • " + v.release_type : "") + (v.date != "" ? " • " + v.date : ""); color: M3.on-surface-variant; font-size: 11px; overflow: elide; }
+                                    Text { text: v.name + (v.version_number != "" && v.version_number != v.name ? " (" + v.version_number + ")" : "") + (v.id == root.vp-current-version-id && root.vp-current-version-id != "" ? (" • " + Tr.t("Установлена")) : ""); color: M3.on-surface; font-size: 13px; font-weight: 700; overflow: elide; horizontal-alignment: left; }
+                                    Text { text: v.mc_versions + (v.loaders != "" ? " • " + v.loaders : "") + (v.release_type != "" ? " • " + v.release_type : "") + (v.date != "" ? " • " + v.date : ""); color: M3.on-surface-variant; font-size: 11px; overflow: elide; horizontal-alignment: left; }
                                 }
                                 M3PrimaryButton {
                                     horizontal-stretch: 0;
                                     y: (parent.height - self.height) / 2;
                                     btn-height: 34px;
-                                    text: Tr.t("Установить");
+                                    text: root.vp-replace-filename != "" ? Tr.t("Выбрать") : Tr.t("Установить");
                                     clicked => {
                                         root.install-asset-version(root.vp-kind, root.vp-project-id, root.vp-project-title, root.vp-provider, v.id, v.name);
                                         root.show-version-picker-modal = false;

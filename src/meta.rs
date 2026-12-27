@@ -68,6 +68,39 @@ pub struct AssetVersionInfo {
     pub download_url: String,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct AssetUpdateCandidate {
+    pub old_filename: String,
+    pub display_name: String,
+    pub provider: String,
+    pub project_id: String,
+    pub current_version: String,
+    pub new_version: String,
+    pub new_version_id: String,
+    pub new_filename: String,
+    pub download_url: String,
+    pub was_disabled: bool,
+    pub release_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AssetUpdateCheckReport {
+    pub updates: Vec<AssetUpdateCandidate>,
+    pub up_to_date: usize,
+    pub unrecognized: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct IdentifiedAsset {
+    pub provider: String,
+    pub project_id: String,
+    pub title: String,
+    pub current_version_id: String,
+    pub current_version_number: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct HorizonVersionCatalog {
     pub releases: Vec<HorizonRelease>,
@@ -2852,6 +2885,618 @@ impl MetaClient {
             }
         }
         Ok(updated)
+    }
+
+    /// Check for updates across Mods, Resource Packs, Shaders, or Data Packs (Freesm/Prism-style review)
+    /// via Modrinth SHA-1 batch API + CurseForge MurmurHash2 fingerprint fallback.
+    pub async fn check_asset_updates(
+        &self,
+        dir: &Path,
+        sub: &str,
+        mc_version: &str,
+        loader: &LoaderType,
+    ) -> Result<AssetUpdateCheckReport> {
+        if !dir.is_dir() {
+            return Ok(AssetUpdateCheckReport {
+                updates: Vec::new(),
+                up_to_date: 0,
+                unrecognized: 0,
+            });
+        }
+
+        let loaders: Vec<&str> = match sub {
+            "mods" => match loader {
+                LoaderType::Fabric => vec!["fabric"],
+                LoaderType::Forge => vec!["forge"],
+                LoaderType::NeoForge => vec!["neoforge"],
+                LoaderType::Quilt => vec!["quilt", "fabric"],
+                _ => vec!["fabric"],
+            },
+            "resourcepacks" => vec!["minecraft"],
+            "shaderpacks" => vec!["iris", "optifine", "canvas"],
+            "datapacks" => vec!["datapack"],
+            _ => return Ok(AssetUpdateCheckReport {
+                updates: Vec::new(),
+                up_to_date: 0,
+                unrecognized: 0,
+            }),
+        };
+
+        use sha1::{Digest, Sha1};
+        struct LocalEntry {
+            filename: String,
+            display_fallback: String,
+            sha1: String,
+            cf_fp: u32,
+            was_disabled: bool,
+        }
+
+        let mut entries: Vec<LocalEntry> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if fname.starts_with('.') {
+                    continue;
+                }
+                let lower = fname.to_lowercase();
+                let was_disabled = lower.ends_with(".disabled");
+                let base_lower = if was_disabled {
+                    lower.trim_end_matches(".disabled")
+                } else {
+                    lower.as_str()
+                };
+                let valid_ext = if sub == "mods" {
+                    base_lower.ends_with(".jar")
+                } else {
+                    base_lower.ends_with(".zip") || base_lower.ends_with(".jar")
+                };
+                if !valid_ext {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&p) {
+                    let sha = hex::encode(Sha1::digest(&bytes));
+                    let fp = Self::curseforge_fingerprint(&bytes);
+                    let display_fallback = fname
+                        .trim_end_matches(".disabled")
+                        .trim_end_matches(".jar")
+                        .trim_end_matches(".zip")
+                        .to_string();
+                    entries.push(LocalEntry {
+                        filename: fname.to_string(),
+                        display_fallback,
+                        sha1: sha,
+                        cf_fp: fp,
+                        was_disabled,
+                    });
+                }
+            }
+        }
+
+        if entries.is_empty() {
+            return Ok(AssetUpdateCheckReport {
+                updates: Vec::new(),
+                up_to_date: 0,
+                unrecognized: 0,
+            });
+        }
+
+        let mut updates: Vec<AssetUpdateCandidate> = Vec::new();
+        let mut up_to_date = 0usize;
+        let mut matched_filenames: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+
+        // 1. Modrinth batch lookup (current versions + latest updates)
+        let all_hashes: Vec<String> = entries.iter().map(|e| e.sha1.clone()).collect();
+        let current_map: serde_json::Map<String, serde_json::Value> = match self
+            .http
+            .post("https://api.modrinth.com/v2/version_files")
+            .json(&serde_json::json!({
+                "hashes": all_hashes,
+                "algorithm": "sha1"
+            }))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            _ => serde_json::Map::new(),
+        };
+
+        let update_map: serde_json::Map<String, serde_json::Value> = match self
+            .http
+            .post("https://api.modrinth.com/v2/version_files/update")
+            .json(&serde_json::json!({
+                "hashes": all_hashes,
+                "algorithm": "sha1",
+                "loaders": loaders,
+                "game_versions": [mc_version]
+            }))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default(),
+            _ => serde_json::Map::new(),
+        };
+
+        // Batch-resolve Modrinth project titles
+        let mut mr_project_ids: Vec<String> = Vec::new();
+        for val in current_map.values().chain(update_map.values()) {
+            if let Some(pid) = val["project_id"].as_str() {
+                if !mr_project_ids.iter().any(|x| x == pid) {
+                    mr_project_ids.push(pid.to_string());
+                }
+            }
+        }
+        let mut mr_titles: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        if !mr_project_ids.is_empty() {
+            if let Ok(ids_json) = serde_json::to_string(&mr_project_ids) {
+                if let Ok(resp) = self
+                    .http
+                    .get("https://api.modrinth.com/v2/projects")
+                    .query(&[("ids", ids_json)])
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+                            for p in arr {
+                                if let (Some(id), Some(title)) =
+                                    (p["id"].as_str(), p["title"].as_str())
+                                {
+                                    mr_titles.insert(id.to_string(), title.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for entry in &entries {
+            let cur_obj = current_map.get(&entry.sha1);
+            let upd_obj = update_map.get(&entry.sha1);
+            if cur_obj.is_none() && upd_obj.is_none() {
+                continue;
+            }
+            matched_filenames.insert(entry.filename.clone());
+
+            let Some(ver_obj) = upd_obj else {
+                up_to_date += 1;
+                continue;
+            };
+            let Some(files) = ver_obj["files"].as_array() else {
+                up_to_date += 1;
+                continue;
+            };
+            let chosen = files
+                .iter()
+                .find(|f| f["primary"].as_bool() == Some(true))
+                .or_else(|| files.first());
+            let Some(file_obj) = chosen else {
+                up_to_date += 1;
+                continue;
+            };
+            let new_sha = file_obj["hashes"]["sha1"].as_str().unwrap_or("");
+            if new_sha.is_empty() || new_sha.eq_ignore_ascii_case(&entry.sha1) {
+                up_to_date += 1;
+                continue;
+            }
+            let Some(dl_url) = file_obj["url"].as_str() else {
+                up_to_date += 1;
+                continue;
+            };
+            let Some(new_fname) = file_obj["filename"].as_str() else {
+                up_to_date += 1;
+                continue;
+            };
+            let pid = ver_obj["project_id"]
+                .as_str()
+                .or_else(|| cur_obj.and_then(|c| c["project_id"].as_str()))
+                .unwrap_or("")
+                .to_string();
+            let title = mr_titles
+                .get(&pid)
+                .cloned()
+                .unwrap_or_else(|| entry.display_fallback.clone());
+            let cur_ver = cur_obj
+                .and_then(|c| c["version_number"].as_str())
+                .unwrap_or("?")
+                .to_string();
+            let new_ver = ver_obj["version_number"]
+                .as_str()
+                .or_else(|| ver_obj["name"].as_str())
+                .unwrap_or(new_fname)
+                .to_string();
+            let new_vid = ver_obj["id"].as_str().unwrap_or("").to_string();
+            let rtype = match ver_obj["version_type"].as_str().unwrap_or("release") {
+                "beta" => "Beta",
+                "alpha" => "Alpha",
+                _ => "Release",
+            }
+            .to_string();
+
+            updates.push(AssetUpdateCandidate {
+                old_filename: entry.filename.clone(),
+                display_name: title,
+                provider: "Modrinth".to_string(),
+                project_id: pid,
+                current_version: cur_ver,
+                new_version: new_ver,
+                new_version_id: new_vid,
+                new_filename: new_fname.to_string(),
+                download_url: dl_url.to_string(),
+                was_disabled: entry.was_disabled,
+                release_type: rtype,
+            });
+        }
+
+        // 2. CurseForge fingerprint fallback for unrecognized files
+        let cf_key = self.curseforge_key.trim();
+        if !cf_key.is_empty() {
+            let remaining: Vec<&LocalEntry> = entries
+                .iter()
+                .filter(|e| !matched_filenames.contains(&e.filename))
+                .collect();
+            if !remaining.is_empty() {
+                let fps: Vec<u32> = remaining.iter().map(|e| e.cf_fp).collect();
+                if let Ok(resp) = self
+                    .http
+                    .post("https://api.curseforge.com/v1/fingerprints/432")
+                    .header("x-api-key", cf_key)
+                    .json(&serde_json::json!({ "fingerprints": fps }))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(json) = resp.json::<serde_json::Value>().await {
+                            if let Some(exact) = json["data"]["exactMatches"].as_array() {
+                                let mut fp_to_match: std::collections::HashMap<
+                                    u32,
+                                    (i64, i64, String),
+                                > = std::collections::HashMap::new();
+                                let mut mod_ids: Vec<i64> = Vec::new();
+                                for m in exact {
+                                    let mod_id = m["id"].as_i64().unwrap_or(0);
+                                    let file_id = m["file"]["id"].as_i64().unwrap_or(0);
+                                    let fp = m["file"]["fileFingerprint"].as_u64().unwrap_or(0) as u32;
+                                    let cur_name = m["file"]["displayName"]
+                                        .as_str()
+                                        .or_else(|| m["file"]["fileName"].as_str())
+                                        .unwrap_or("?")
+                                        .to_string();
+                                    if mod_id > 0 && fp > 0 {
+                                        fp_to_match.insert(fp, (mod_id, file_id, cur_name));
+                                        if !mod_ids.contains(&mod_id) {
+                                            mod_ids.push(mod_id);
+                                        }
+                                    }
+                                }
+                                let mut cf_titles: std::collections::HashMap<i64, String> =
+                                    std::collections::HashMap::new();
+                                if !mod_ids.is_empty() {
+                                    if let Ok(mr) = self
+                                        .http
+                                        .post("https://api.curseforge.com/v1/mods")
+                                        .header("x-api-key", cf_key)
+                                        .json(&serde_json::json!({ "modIds": mod_ids }))
+                                        .send()
+                                        .await
+                                    {
+                                        if mr.status().is_success() {
+                                            if let Ok(mj) = mr.json::<serde_json::Value>().await {
+                                                if let Some(arr) = mj["data"].as_array() {
+                                                    for mo in arr {
+                                                        if let (Some(id), Some(name)) =
+                                                            (mo["id"].as_i64(), mo["name"].as_str())
+                                                        {
+                                                            cf_titles.insert(id, name.to_string());
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                let cf_loader_type = if sub == "mods" {
+                                    match loader {
+                                        LoaderType::Forge => Some("1"),
+                                        LoaderType::Fabric => Some("4"),
+                                        LoaderType::Quilt => Some("5"),
+                                        LoaderType::NeoForge => Some("6"),
+                                        _ => None,
+                                    }
+                                } else {
+                                    None
+                                };
+
+                                for entry in remaining {
+                                    let Some((mod_id, cur_file_id, cur_ver)) =
+                                        fp_to_match.get(&entry.cf_fp)
+                                    else {
+                                        continue;
+                                    };
+                                    matched_filenames.insert(entry.filename.clone());
+                                    let url = format!(
+                                        "https://api.curseforge.com/v1/mods/{}/files",
+                                        mod_id
+                                    );
+                                    let mut params: Vec<(&str, String)> = vec![
+                                        ("gameVersion", mc_version.to_string()),
+                                        ("pageSize", "10".to_string()),
+                                    ];
+                                    if let Some(lt) = cf_loader_type {
+                                        params.push(("modLoaderType", lt.to_string()));
+                                    }
+                                    let Ok(fr) = self
+                                        .http
+                                        .get(&url)
+                                        .header("x-api-key", cf_key)
+                                        .query(&params)
+                                        .send()
+                                        .await
+                                    else {
+                                        up_to_date += 1;
+                                        continue;
+                                    };
+                                    if !fr.status().is_success() {
+                                        up_to_date += 1;
+                                        continue;
+                                    }
+                                    let Ok(fj) = fr.json::<serde_json::Value>().await else {
+                                        up_to_date += 1;
+                                        continue;
+                                    };
+                                    let latest = fj["data"]
+                                        .as_array()
+                                        .and_then(|a| {
+                                            a.iter().find(|f| {
+                                                f["downloadUrl"]
+                                                    .as_str()
+                                                    .map(|s| !s.is_empty())
+                                                    .unwrap_or(false)
+                                            })
+                                        });
+                                    let Some(lf) = latest else {
+                                        up_to_date += 1;
+                                        continue;
+                                    };
+                                    let new_fid = lf["id"].as_i64().unwrap_or(0);
+                                    if new_fid == 0 || new_fid == *cur_file_id {
+                                        up_to_date += 1;
+                                        continue;
+                                    }
+                                    let new_fname = lf["fileName"]
+                                        .as_str()
+                                        .unwrap_or("file.jar")
+                                        .to_string();
+                                    let dl_url = lf["downloadUrl"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let new_ver = lf["displayName"]
+                                        .as_str()
+                                        .unwrap_or(&new_fname)
+                                        .to_string();
+                                    let rtype = match lf["releaseType"].as_i64().unwrap_or(1) {
+                                        2 => "Beta",
+                                        3 => "Alpha",
+                                        _ => "Release",
+                                    }
+                                    .to_string();
+                                    let title = cf_titles
+                                        .get(mod_id)
+                                        .cloned()
+                                        .unwrap_or_else(|| entry.display_fallback.clone());
+
+                                    updates.push(AssetUpdateCandidate {
+                                        old_filename: entry.filename.clone(),
+                                        display_name: title,
+                                        provider: "CurseForge".to_string(),
+                                        project_id: mod_id.to_string(),
+                                        current_version: cur_ver.clone(),
+                                        new_version: new_ver,
+                                        new_version_id: new_fid.to_string(),
+                                        new_filename: new_fname,
+                                        download_url: dl_url,
+                                        was_disabled: entry.was_disabled,
+                                        release_type: rtype,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        updates.sort_by(|a, b| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+        });
+        let unrecognized = entries.len().saturating_sub(matched_filenames.len());
+
+        Ok(AssetUpdateCheckReport {
+            updates,
+            up_to_date,
+            unrecognized,
+        })
+    }
+
+    /// Download and apply selected update candidates (preserving `.disabled` state and safe paths).
+    pub async fn apply_selected_asset_updates(
+        &self,
+        dir: &Path,
+        items: &[AssetUpdateCandidate],
+        log_cb: impl Fn(String),
+    ) -> Result<usize> {
+        let mut updated = 0usize;
+        for item in items {
+            let mut req = self.http.get(&item.download_url);
+            if item.provider == "CurseForge" && !self.curseforge_key.trim().is_empty() {
+                req = req.header("x-api-key", self.curseforge_key.trim());
+            }
+            let Ok(resp) = req.send().await else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(bytes) = resp.bytes().await else {
+                continue;
+            };
+            let target_fname = if item.was_disabled && !item.new_filename.ends_with(".disabled") {
+                format!("{}.disabled", item.new_filename)
+            } else {
+                item.new_filename.clone()
+            };
+            let Some(new_path) = safe_join_under(dir, &target_fname) else {
+                continue;
+            };
+            if tokio::fs::write(&new_path, &bytes).await.is_ok() {
+                if let Some(old_path) = safe_join_under(dir, &item.old_filename) {
+                    if old_path != new_path && old_path.is_file() {
+                        let _ = tokio::fs::remove_file(&old_path).await;
+                    }
+                }
+                log_cb(format!(
+                    "[Update] {} ({}): {} -> {}",
+                    item.display_name, item.provider, item.current_version, item.new_version
+                ));
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Identify an installed Mod / ResourcePack / Shader / DataPack file on Modrinth or CurseForge
+    /// so the user can view all versions and rollback / switch versions (Freesm/Prism-style).
+    pub async fn identify_installed_asset(&self, file_path: &Path) -> Result<IdentifiedAsset> {
+        let bytes = tokio::fs::read(file_path)
+            .await
+            .context("Failed to read installed asset file")?;
+        use sha1::{Digest, Sha1};
+        let sha1 = hex::encode(Sha1::digest(&bytes));
+
+        // 1. Try Modrinth by SHA-1
+        let mr_url = format!(
+            "https://api.modrinth.com/v2/version_file/{}?algorithm=sha1",
+            sha1
+        );
+        if let Ok(resp) = self.http.get(&mr_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(ver) = resp.json::<serde_json::Value>().await {
+                    if let Some(pid) = ver["project_id"].as_str() {
+                        let cur_vid = ver["id"].as_str().unwrap_or("").to_string();
+                        let cur_vnum = ver["version_number"]
+                            .as_str()
+                            .or_else(|| ver["name"].as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let title = match self
+                            .http
+                            .get(format!("https://api.modrinth.com/v2/project/{}", pid))
+                            .send()
+                            .await
+                        {
+                            Ok(r) if r.status().is_success() => r
+                                .json::<serde_json::Value>()
+                                .await
+                                .ok()
+                                .and_then(|j| j["title"].as_str().map(String::from))
+                                .unwrap_or_else(|| pid.to_string()),
+                            _ => pid.to_string(),
+                        };
+                        return Ok(IdentifiedAsset {
+                            provider: "Modrinth".to_string(),
+                            project_id: pid.to_string(),
+                            title,
+                            current_version_id: cur_vid,
+                            current_version_number: cur_vnum,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 2. Try CurseForge by MurmurHash2 fingerprint
+        let cf_key = self.curseforge_key.trim();
+        if !cf_key.is_empty() {
+            let fp = Self::curseforge_fingerprint(&bytes);
+            if let Ok(resp) = self
+                .http
+                .post("https://api.curseforge.com/v1/fingerprints/432")
+                .header("x-api-key", cf_key)
+                .json(&serde_json::json!({ "fingerprints": [fp] }))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(m) = json["data"]["exactMatches"]
+                            .as_array()
+                            .and_then(|a| a.first())
+                        {
+                            let mod_id = m["id"].as_i64().unwrap_or(0);
+                            if mod_id > 0 {
+                                let cur_fid = m["file"]["id"].as_i64().unwrap_or(0).to_string();
+                                let cur_vnum = m["file"]["displayName"]
+                                    .as_str()
+                                    .or_else(|| m["file"]["fileName"].as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let title = match self
+                                    .http
+                                    .get(format!("https://api.curseforge.com/v1/mods/{}", mod_id))
+                                    .header("x-api-key", cf_key)
+                                    .send()
+                                    .await
+                                {
+                                    Ok(r) if r.status().is_success() => r
+                                        .json::<serde_json::Value>()
+                                        .await
+                                        .ok()
+                                        .and_then(|j| j["data"]["name"].as_str().map(String::from))
+                                        .unwrap_or_else(|| format!("CurseForge #{}", mod_id)),
+                                    _ => format!("CurseForge #{}", mod_id),
+                                };
+                                return Ok(IdentifiedAsset {
+                                    provider: "CurseForge".to_string(),
+                                    project_id: mod_id.to_string(),
+                                    title,
+                                    current_version_id: cur_fid,
+                                    current_version_number: cur_vnum,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(anyhow!(
+            "{}",
+            crate::i18n::translate_current(
+                "Файл не найден на Modrinth / CurseForge (локальный или изменённый файл)"
+            )
+        ))
     }
 
     /// Batch-fetch missing Modrinth project icons by SHA-1 file hashes and cache them as `<sha1>.png`.
