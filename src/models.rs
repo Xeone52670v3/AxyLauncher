@@ -990,6 +990,8 @@ pub struct LauncherConfig {
     #[serde(default)]
     pub disable_hidpi_scaling: bool,
     #[serde(default)]
+    pub allow_non_standard_nick: bool,
+    #[serde(default)]
     pub use_discrete_gpu: bool,
     #[serde(default)]
     pub enable_gamemode: bool,
@@ -1257,6 +1259,7 @@ impl Default for LauncherConfig {
             legacy_online_fixes: false,
             force_x11_backend: false,
             disable_hidpi_scaling: false,
+            allow_non_standard_nick: false,
             use_discrete_gpu: false,
             enable_gamemode: false,
             enable_mangohud: false,

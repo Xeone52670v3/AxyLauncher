@@ -35,8 +35,8 @@ use crate::log_buffer::{
 use crate::single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
 
 use crate::auth::{
-    authenticate_yggdrasil, create_offline_account, fetch_patcher_versions,
-    generate_random_nickname, poll_microsoft_device_flow, random_icon_id,
+    authenticate_yggdrasil, create_offline_account, create_offline_account_with_options,
+    fetch_patcher_versions, generate_random_nickname, poll_microsoft_device_flow, random_icon_id,
     refresh_microsoft_account, refresh_yggdrasil_account, start_microsoft_device_flow,
 };
 use crate::launcher::{copy_png_to_clipboard, detect_system_javas, launch_instance};
@@ -1415,6 +1415,7 @@ fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
         || ui.get_setting_legacy_online_fixes() != cfg.legacy_online_fixes
         || ui.get_setting_force_x11() != cfg.force_x11_backend
         || ui.get_setting_disable_hidpi() != cfg.disable_hidpi_scaling
+        || ui.get_setting_allow_non_standard_nick() != cfg.allow_non_standard_nick
         || ui.get_setting_use_system_glfw() != cfg.use_system_glfw
         || ui.get_setting_custom_glfw_path().as_str() != cfg.custom_glfw_path.as_str()
         || ui.get_setting_use_system_openal() != cfg.use_system_openal
@@ -1899,6 +1900,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_legacy_online_fixes(cfg.legacy_online_fixes);
     ui.set_setting_force_x11(cfg.force_x11_backend);
     ui.set_setting_disable_hidpi(cfg.disable_hidpi_scaling);
+    ui.set_setting_allow_non_standard_nick(cfg.allow_non_standard_nick);
     ui.set_setting_use_system_glfw(cfg.use_system_glfw);
     ui.set_setting_custom_glfw_path(cfg.custom_glfw_path.clone().into());
     ui.set_setting_use_system_openal(cfg.use_system_openal);
@@ -2305,6 +2307,148 @@ fn main() -> Result<()> {
         Arc::new(Mutex::new(std::collections::HashMap::new()));
 
     let ui = MainWindow::new()?;
+
+    // Browser-style Back / Forward navigation history (mouse side buttons)
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NavState {
+        active_tab: i32,
+        settings_subtab: i32,
+        mc_inner_tab: i32,
+        edit_subtab: i32,
+        show_add_account_modal: bool,
+    }
+    struct NavHistory {
+        stack: Vec<NavState>,
+        index: usize,
+        applying: bool,
+    }
+    impl NavHistory {
+        fn capture(ui: &MainWindow) -> NavState {
+            NavState {
+                active_tab: ui.get_active_tab(),
+                settings_subtab: ui.get_settings_subtab(),
+                mc_inner_tab: ui.get_mc_inner_tab(),
+                edit_subtab: ui.get_edit_subtab(),
+                show_add_account_modal: ui.get_show_add_account_modal(),
+            }
+        }
+        fn new(initial: NavState) -> Self {
+            Self {
+                stack: vec![initial],
+                index: 0,
+                applying: false,
+            }
+        }
+        fn push_if_changed(&mut self, state: NavState) {
+            if self.applying {
+                return;
+            }
+            if self.stack.get(self.index).copied() == Some(state) {
+                return;
+            }
+            self.stack.truncate(self.index + 1);
+            self.stack.push(state);
+            if self.stack.len() > 64 {
+                self.stack.remove(0);
+            }
+            self.index = self.stack.len() - 1;
+        }
+        fn apply(ui: &MainWindow, state: NavState) {
+            ui.set_show_folders_menu(false);
+            ui.set_show_instance_context_menu(false);
+            ui.set_active_tab(state.active_tab);
+            ui.set_settings_subtab(state.settings_subtab);
+            ui.set_mc_inner_tab(state.mc_inner_tab);
+            ui.set_edit_subtab(state.edit_subtab);
+            ui.set_show_add_account_modal(state.show_add_account_modal);
+        }
+        fn go_back(&mut self, ui: &MainWindow) -> bool {
+            if self.index == 0 {
+                return false;
+            }
+            self.index -= 1;
+            self.applying = true;
+            Self::apply(ui, self.stack[self.index]);
+            self.applying = false;
+            true
+        }
+        fn go_forward(&mut self, ui: &MainWindow) -> bool {
+            if self.index + 1 >= self.stack.len() {
+                return false;
+            }
+            self.index += 1;
+            self.applying = true;
+            Self::apply(ui, self.stack[self.index]);
+            self.applying = false;
+            true
+        }
+    }
+
+    let nav_history = std::rc::Rc::new(std::cell::RefCell::new(NavHistory::new(
+        NavHistory::capture(&ui),
+    )));
+    let _nav_track_timer = slint::Timer::default();
+    {
+        let ui_weak_nav = ui.as_weak();
+        let nav_hist_t = nav_history.clone();
+        _nav_track_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(100),
+            move || {
+                if let Some(ui) = ui_weak_nav.upgrade() {
+                    let st = NavHistory::capture(&ui);
+                    nav_hist_t.borrow_mut().push_if_changed(st);
+                }
+            },
+        );
+    }
+    {
+        use slint::winit_030::{
+            winit::event::{ElementState, MouseButton, WindowEvent},
+            EventResult, WinitWindowAccessor,
+        };
+        let ui_weak_nav = ui.as_weak();
+        let nav_hist_ev = nav_history.clone();
+        ui.window().on_winit_window_event(move |_winit_win, event| {
+            if let WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } = event
+            {
+                let dir = match button {
+                    MouseButton::Back | MouseButton::Other(8) => Some(-1),
+                    MouseButton::Forward | MouseButton::Other(9) => Some(1),
+                    _ => None,
+                };
+                if let Some(d) = dir {
+                    if let Some(ui) = ui_weak_nav.upgrade() {
+                        let mut hist = nav_hist_ev.borrow_mut();
+                        let cur = NavHistory::capture(&ui);
+                        hist.push_if_changed(cur);
+                        let moved = if d < 0 {
+                            hist.go_back(&ui)
+                        } else {
+                            hist.go_forward(&ui)
+                        };
+                        if moved {
+                            return EventResult::PreventDefault;
+                        }
+                    }
+                }
+            }
+            EventResult::Propagate
+        });
+    }
+    {
+        let config_nick = config.clone();
+        let data_dir_nick = data_dir.clone();
+        ui.on_toggle_allow_non_standard_nick(move |enabled| {
+            let mut cfg = config_nick.lock().unwrap();
+            cfg.allow_non_standard_nick = enabled;
+            save_config(&data_dir_nick, &cfg);
+        });
+    }
     {
         let ui_weak_focus = ui.as_weak();
         _single_instance_guard.set_on_focus(move || {
@@ -5968,6 +6112,48 @@ fn main() -> Result<()> {
 
     // 7. Auth: Offline
     {
+        let ui_weak_j = ui.as_weak();
+        let rt_j = rt.clone();
+        let nav_hist_j = nav_history.clone();
+        ui.on_jump_to_nick_option(move || {
+            if let Some(ui) = ui_weak_j.upgrade() {
+                // Record Accounts + Add Account modal state so Mouse Back returns straight here
+                let before = NavHistory::capture(&ui);
+                nav_hist_j.borrow_mut().push_if_changed(before);
+
+                ui.set_show_add_account_modal(false);
+                ui.set_auth_error_text("".into());
+                ui.set_auth_nick_nonstandard_error(false);
+                ui.set_active_tab(3);
+                ui.set_settings_subtab(1);
+                ui.set_mc_inner_tab(1);
+
+                let after = NavHistory::capture(&ui);
+                nav_hist_j.borrow_mut().push_if_changed(after);
+
+                let w = ui_weak_j.clone();
+                rt_j.spawn(async move {
+                    for _ in 0..3 {
+                        let w1 = w.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w1.upgrade() {
+                                ui.set_highlight_nick_option(true);
+                            }
+                        });
+                        tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+                        let w2 = w.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w2.upgrade() {
+                                ui.set_highlight_nick_option(false);
+                            }
+                        });
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                });
+            }
+        });
+    }
+    {
         let ui_weak = ui.as_weak();
         let config = config.clone();
         let data_dir = data_dir.clone();
@@ -5978,7 +6164,24 @@ fn main() -> Result<()> {
             } else {
                 Some(custom_uuid.as_str())
             };
-            match create_offline_account(username.as_str(), uuid_opt) {
+            let allow_non_standard = config.lock().unwrap().allow_non_standard_nick;
+            if username.trim().is_empty() {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_auth_nick_nonstandard_error(false);
+                    ui.set_auth_error_text(
+                        i18n::translate_current(
+                            "Ник должен быть от 3 до 16 символов: только латиница (A-Z), цифры и _",
+                        )
+                        .into(),
+                    );
+                }
+                return;
+            }
+            match create_offline_account_with_options(
+                username.as_str(),
+                uuid_opt,
+                allow_non_standard,
+            ) {
                 Ok(acc) => {
                     let mut cfg = config.lock().unwrap();
                     cfg.selected_account_id = Some(acc.id.clone());
@@ -5989,6 +6192,7 @@ fn main() -> Result<()> {
                         ui.set_auth_username("".into());
                         ui.set_auth_custom_uuid("".into());
                         ui.set_auth_error_text("".into());
+                        ui.set_auth_nick_nonstandard_error(false);
                         ui.set_show_add_account_modal(false);
                         sync_ui_from_config(&ui, &cfg);
                     }
@@ -5999,11 +6203,24 @@ fn main() -> Result<()> {
                     );
                 }
                 Err(e) => {
-                    let msg = e.to_string();
-                    if let Some(ui) = ui_weak.upgrade() {
-                        ui.set_auth_error_text(msg.clone().into());
+                    if !allow_non_standard {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_auth_error_text(
+                                i18n::translate_current(
+                                    "Ник не соответствует правилам Minecraft (3–16 символов: A-Z, 0-9, _). Измените ник или включите нестандартные ники в настройках.",
+                                )
+                                .into(),
+                            );
+                            ui.set_auth_nick_nonstandard_error(true);
+                        }
+                    } else {
+                        let msg = e.to_string();
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_auth_nick_nonstandard_error(false);
+                            ui.set_auth_error_text(msg.clone().into());
+                        }
+                        append_log_to_ui(&ui_weak, &log_buf, format!("[Accounts] Error: {}", msg));
                     }
-                    append_log_to_ui(&ui_weak, &log_buf, format!("[Accounts] Error: {}", msg));
                 }
             }
         });
@@ -7098,6 +7315,7 @@ fn main() -> Result<()> {
                 cfg.legacy_online_fixes = ui.get_setting_legacy_online_fixes();
                 cfg.force_x11_backend = ui.get_setting_force_x11();
                 cfg.disable_hidpi_scaling = ui.get_setting_disable_hidpi();
+                cfg.allow_non_standard_nick = ui.get_setting_allow_non_standard_nick();
                 cfg.use_system_glfw = ui.get_setting_use_system_glfw();
                 cfg.custom_glfw_path = ui.get_setting_custom_glfw_path().to_string();
                 cfg.use_system_openal = ui.get_setting_use_system_openal();

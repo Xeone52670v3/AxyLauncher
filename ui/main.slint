@@ -952,10 +952,15 @@ component M3Switch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <string> label: "";
     in property <bool> manual: false;
+    in property <bool> highlighted: false;
     callback toggled(bool);
 
     height: 36px;
-    background: transparent;
+    border-radius: 12px;
+    border-width: root.highlighted ? 1.5px : 0px;
+    border-color: root.highlighted ? M3.primary : transparent;
+    background: root.highlighted ? M3.primary-container : transparent;
+    animate background, border-color { duration: M3.animations-enabled ? 180ms : 0ms; }
 
     HorizontalLayout {
         spacing: 12px;
@@ -2396,12 +2401,17 @@ export component MainWindow inherits Window {
     in-out property <string> setting-custom-patcher-path: "";
     in-out property <string> setting-custom-patcher-args: "";
     in-out property <string> auth-error-text: "";
+    in-out property <bool> auth-nick-nonstandard-error: false;
+    callback jump-to-nick-option();
     in-out property <bool> setting-patcher-prefetch: true;
     in-out property <[string]> available-patcher-versions: ["Последняя (авто)", "1.2.5", "1.2.4", "1.2.3", "1.2.2", "1.2.1", "1.2.0"];
     in-out property <bool> setting-discord-rpc-game: false;
     in-out property <bool> setting-legacy-online-fixes: false;
     in-out property <bool> setting-force-x11: false;
     in-out property <bool> setting-disable-hidpi: false;
+    in-out property <bool> setting-allow-non-standard-nick: false;
+    in-out property <bool> highlight-nick-option: false;
+    callback toggle-allow-non-standard-nick(bool);
     in-out property <bool> setting-use-system-glfw: false;
     in-out property <string> setting-custom-glfw-path: "";
     in-out property <bool> setting-use-system-openal: false;
@@ -5778,7 +5788,7 @@ export component MainWindow inherits Window {
                             btn-height: 44px;
                             text: Tr.t("Добавить аккаунт");
                             svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
-                            clicked => { root.auth-error-text = ""; root.show-add-account-modal = true; }
+                            clicked => { root.auth-error-text = ""; root.auth-nick-nonstandard-error = false; root.show-add-account-modal = true; }
                         }
                     }
                 }
@@ -7307,6 +7317,12 @@ export component MainWindow inherits Window {
                                         padding: 18px;
                                         spacing: 10px;
                                         Text { text: Tr.t("Обходные пути и совместимость"); color: M3.on-surface; font-size: 14px; font-weight: 700; }
+                                        M3Switch {
+                                            label: Tr.t("Разрешить нестандартные никнеймы (офлайн)");
+                                            checked <=> root.setting-allow-non-standard-nick;
+                                            highlighted: root.highlight-nick-option;
+                                            toggled(v) => { root.toggle-allow-non-standard-nick(v); }
+                                        }
                                         M3Switch { label: Tr.t("Legacy Tweaks: включить online fixes (экспериментально)"); checked <=> root.setting-legacy-online-fixes; }
                                         if root.is-linux : M3Switch { label: Tr.t("Принудительно использовать X11 (GLFW_PLATFORM=x11 для старых версий)"); checked <=> root.setting-force-x11; }
                                         M3Switch { label: Tr.t("Отключить HiDPI-масштабирование окна игры"); checked <=> root.setting-disable-hidpi; }
@@ -10750,9 +10766,9 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         M3TextField { horizontal-stretch: 1; label: Tr.t("Никнейм"); text <=> root.auth-username; placeholder: "Player"; }
-                        VerticalLayout { alignment: end; M3Chip { text: Tr.t("Случайный"); clicked => { root.auth-error-text = ""; root.generate-random-nick(false); } } }
+                        VerticalLayout { alignment: end; M3Chip { text: Tr.t("Случайный"); clicked => { root.auth-error-text = ""; root.auth-nick-nonstandard-error = false; root.generate-random-nick(false); } } }
                     }
-                    Text {
+                    if !root.setting-allow-non-standard-nick : Text {
                         text: Tr.t("От 3 до 16 символов: латиница (A-Z, a-z), цифры и _");
                         color: M3.on-surface-variant;
                         font-size: 11px;
@@ -10765,11 +10781,22 @@ export component MainWindow inherits Window {
                         font-weight: 700;
                         wrap: word-wrap;
                     }
+                    if root.auth-nick-nonstandard-error && !root.setting-allow-non-standard-nick : HorizontalLayout {
+                        alignment: start;
+                        M3Chip {
+                            text: Tr.t("Перейти к опции →");
+                            clicked => {
+                                root.auth-nick-nonstandard-error = false;
+                                root.jump-to-nick-option();
+                            }
+                        }
+                    }
                     M3TextField { label: Tr.t("Свой UUID (необязательно)"); text <=> root.auth-custom-uuid; placeholder: Tr.t("Авто-генерация UUID v3"); }
                     M3PrimaryButton {
                         text: Tr.t("Добавить Offline аккаунт");
                         clicked => {
                             root.auth-error-text = "";
+                            root.auth-nick-nonstandard-error = false;
                             root.add-offline-account(root.auth-username, root.auth-custom-uuid);
                         }
                     }

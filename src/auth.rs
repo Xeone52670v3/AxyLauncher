@@ -144,7 +144,28 @@ pub fn validate_mc_username(username: &str) -> Result<String> {
 /// 1. Offline / Cracked (FreesmLauncher mode)
 /// Generates a deterministic UUIDv3 from `OfflinePlayer:<username>` just like Minecraft & FreesmLauncher.
 pub fn create_offline_account(username: &str, custom_uuid: Option<&str>) -> Result<Account> {
-    let clean = validate_mc_username(username)?;
+    create_offline_account_with_options(username, custom_uuid, false)
+}
+
+pub fn create_offline_account_with_options(
+    username: &str,
+    custom_uuid: Option<&str>,
+    allow_non_standard: bool,
+) -> Result<Account> {
+    let clean = if allow_non_standard {
+        let trimmed = username.trim();
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+            return Err(anyhow!(
+                "{}",
+                crate::i18n::translate_current(
+                    "Ник должен быть от 3 до 16 символов: только латиница (A-Z), цифры и _"
+                )
+            ));
+        }
+        trimmed.to_string()
+    } else {
+        validate_mc_username(username)?
+    };
 
     let uuid = match custom_uuid.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(u) => u.replace('-', ""),

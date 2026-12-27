@@ -2067,6 +2067,34 @@ where
         }
     }
 
+    // Singleplayer non-standard offline username bypass agent (Validate.validState / StringUtil.isValidPlayerName)
+    if config.allow_non_standard_nick
+        && account.account_type == AccountType::Offline
+        && crate::auth::validate_mc_username(&account.username).is_err()
+    {
+        const NICK_BYPASS_AGENT_JAR: &[u8] = include_bytes!("../assets/axylauncher-nick-bypass.jar");
+        let agent_jar = libraries_dir.join("axylauncher-nick-bypass.jar");
+        let needs_write = std::fs::read(&agent_jar)
+            .map(|b| b.as_slice() != NICK_BYPASS_AGENT_JAR)
+            .unwrap_or(true);
+        if needs_write {
+            let _ = std::fs::create_dir_all(&libraries_dir);
+            if let Err(e) = std::fs::write(&agent_jar, NICK_BYPASS_AGENT_JAR) {
+                log_cb(format!(
+                    "[AxyNickBypass] Failed to write agent jar: {}",
+                    e
+                ));
+            }
+        }
+        if agent_jar.is_file() {
+            log_cb(format!(
+                "[AxyNickBypass] Enabled singleplayer non-standard username bypass for '{}'.",
+                account.username
+            ));
+            extra_jvm_args.push(format!("-javaagent:{}", agent_jar.display()));
+        }
+    }
+
     // System GLFW / OpenAL on Linux (global & per-instance overrides!)
     if cfg!(target_os = "linux") {
         let use_glfw = if instance.override_linux_tweaks {
