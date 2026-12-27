@@ -1409,6 +1409,7 @@ fn has_unsaved_settings(ui: &MainWindow, cfg: &LauncherConfig) -> bool {
         || AuthAgentBackend::from_index(ui.get_setting_auth_backend_idx()) != cfg.auth_agent_backend
         || ui.get_setting_auth_agent_version().as_str() != cfg.auth_agent_version.as_str()
         || ui.get_setting_custom_patcher_path().as_str() != cfg.custom_patcher_path.as_str()
+        || ui.get_setting_custom_patcher_args().as_str() != cfg.custom_patcher_args.as_str()
         || ui.get_setting_patcher_prefetch() != cfg.patcher_prefetch_metadata
         || ui.get_setting_discord_rpc_game() != cfg.discord_rpc_game
         || ui.get_setting_legacy_online_fixes() != cfg.legacy_online_fixes
@@ -1892,6 +1893,7 @@ fn sync_ui_from_config(ui: &MainWindow, cfg: &LauncherConfig) {
     ui.set_setting_auth_backend_idx(cfg.auth_agent_backend.to_index());
     ui.set_setting_auth_agent_version(cfg.auth_agent_version.clone().into());
     ui.set_setting_custom_patcher_path(cfg.custom_patcher_path.clone().into());
+    ui.set_setting_custom_patcher_args(cfg.custom_patcher_args.clone().into());
     ui.set_setting_patcher_prefetch(cfg.patcher_prefetch_metadata);
     ui.set_setting_discord_rpc_game(cfg.discord_rpc_game);
     ui.set_setting_legacy_online_fixes(cfg.legacy_online_fixes);
@@ -4667,7 +4669,7 @@ fn main() -> Result<()> {
 
             rt.spawn(async move {
                 let mc_list = if loader == LoaderType::Horizon {
-                    vec!["26.3".to_string(), "latest".to_string()]
+                    meta.fetch_horizon_mc_versions().await
                 } else if loader == LoaderType::LabyMod {
                     match meta.fetch_labymod_manifest().await {
                         Ok(m) => m
@@ -4737,7 +4739,7 @@ fn main() -> Result<()> {
 
             rt.spawn(async move {
                 let mc_list = if loader == LoaderType::Horizon {
-                    vec!["26.3".to_string(), "latest".to_string()]
+                    meta.fetch_horizon_mc_versions().await
                 } else if loader == LoaderType::LabyMod {
                     match meta.fetch_labymod_manifest().await {
                         Ok(m) => m
@@ -5986,6 +5988,8 @@ fn main() -> Result<()> {
                     if let Some(ui) = ui_weak.upgrade() {
                         ui.set_auth_username("".into());
                         ui.set_auth_custom_uuid("".into());
+                        ui.set_auth_error_text("".into());
+                        ui.set_show_add_account_modal(false);
                         sync_ui_from_config(&ui, &cfg);
                     }
                     append_log_to_ui(
@@ -5994,7 +5998,13 @@ fn main() -> Result<()> {
                         format!("[Accounts] Added Offline profile '{}'.", uname),
                     );
                 }
-                Err(e) => append_log_to_ui(&ui_weak, &log_buf, format!("[Accounts] Error: {}", e)),
+                Err(e) => {
+                    let msg = e.to_string();
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_auth_error_text(msg.clone().into());
+                    }
+                    append_log_to_ui(&ui_weak, &log_buf, format!("[Accounts] Error: {}", msg));
+                }
             }
         });
     }
@@ -7082,6 +7092,7 @@ fn main() -> Result<()> {
                     AuthAgentBackend::from_index(ui.get_setting_auth_backend_idx());
                 cfg.auth_agent_version = ui.get_setting_auth_agent_version().to_string();
                 cfg.custom_patcher_path = ui.get_setting_custom_patcher_path().to_string();
+                cfg.custom_patcher_args = ui.get_setting_custom_patcher_args().to_string();
                 cfg.patcher_prefetch_metadata = ui.get_setting_patcher_prefetch();
                 cfg.discord_rpc_game = ui.get_setting_discord_rpc_game();
                 cfg.legacy_online_fixes = ui.get_setting_legacy_online_fixes();
@@ -10391,7 +10402,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.5.3"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.5.4"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

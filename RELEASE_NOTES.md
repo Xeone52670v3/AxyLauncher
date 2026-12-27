@@ -1,21 +1,29 @@
-## AxyLauncher v0.5.3 — What's New
+## AxyLauncher v0.5.4 — What's New
 
-### Fixes
-- **Windows Portable & MSI Auto-Updater Fix**: Completely rewrote the Windows self-updater helper using UTF-8 BOM PowerShell (`Wait-Process` + `Move-Item`/`Copy-Item` + `Start-Process` with `CREATE_NO_WINDOW`) and same-folder staging for portable `.exe` builds. Fixes silent update failures caused by `cmd.exe`'s broken `timeout` in detached mode, garbled Cyrillic/Unicode user paths (CP866 vs UTF-8), cross-drive moves (`C:\Temp` → `D:\`), and mutually exclusive `CREATE_NO_WINDOW | DETACHED_PROCESS` creation flags.
+### Security
+- **Zip Slip / Path Traversal Protection**: Added strict path validation (`safe_join_under`) across all modpack and archive extractors (`.mrpack`, FTB, Technic, Horizon `.zip`, worlds, and mod/asset updaters). Malicious archive entries with `..`, absolute paths, drive prefixes, or symlink escapes outside the instance directory are now safely rejected.
 
-### New Features & UI Improvements
-- **Refresh & Update Buttons Everywhere**: Added dedicated **Refresh** (rescan folder on disk + fetch missing icons) and **Update** (check & download newer versions) buttons across **Mods, Resource Packs, Shader Packs, and Data Packs** tabs.
-- **CurseForge & Modrinth Asset Icons**: Added batch CurseForge `MurmurHash2` fingerprint icon lookup (`/v1/fingerprints/432` + `/v1/mods`) alongside embedded archive icons and Modrinth SHA-1 icon fetching, cached locally on disk.
-- **Refined Drag Cursor Behavior**: Instance and account cards now show a normal `pointer` on hover, open hand (`grab`) over the `⋮⋮` drag handle dots, and closed hand (`grabbing`) while holding to drag.
+### New Features & Improvements
+- **Dynamic Horizon (Rust) Version Catalog**: Removed hardcoded Horizon versions (`26.3`, `latest`). The launcher now paginates GitHub Releases, filters game builds, and reads each build's `sdk.json` (`build.game`) to group releases dynamically by Minecraft version (`26.4.1`, `26.3`, `0.2.x (Legacy)`, etc.) — future versions like `27.1` appear automatically. Also added cross-platform Horizon archive selection and extraction (Linux `.tar.gz`, Windows & macOS `.zip`).
+- **Ely.by & Skin Patcher Overhaul**:
+  - Selecting **Never** in *Use Ely.by skin system* now hides the entire patcher configuration section (preserving saved settings) and guarantees zero `-javaagent` or `-Dauthlibinjector.*` flags are passed to the JVM.
+  - Replaced the redundant **Disabled** patcher backend with **Custom**, allowing you to choose your own patcher `.jar` file and pass optional custom `-javaagent` / JVM arguments.
+  - Added automatic backward-compatible config migration: legacy configs with `Disabled` safely migrate to `Never` without parse errors.
+- **Offline Minecraft Username Validation**: Added strict validation (`3–16` characters, ASCII `A-Z`, `a-z`, `0-9`, `_`) when adding an offline account, displaying a clear inline error in the modal instead of letting Minecraft fail on launch.
+- **License Synced to MPL-2.0**: Updated all license metadata and documentation (`Cargo.toml`, `README.md`, `README.ru.md`, Linux packaging, and the About dialog) to `MPL-2.0` matching `LICENSE`.
 
 ---
 
-## AxyLauncher v0.5.3 — Что нового
+## AxyLauncher v0.5.4 — Что нового
 
-### Исправления
-- **Исправление автообновления на Windows (портативный `.exe` и `.msi`)**: полностью переписан Windows-помощник автообновления на PowerShell с UTF-8 BOM (`Wait-Process` + `Move-Item`/`Copy-Item` + `Start-Process` с флагом `CREATE_NO_WINDOW`) и скачиванием нового `.exe` прямо рядом с текущим файлом. Исправлены сбои обновления из-за неработающего `timeout` в detached `cmd.exe`, кириллических/Unicode-путей пользователя (конфликт CP866 и UTF-8), переноса между дисками (`C:\Temp` → `D:\`) и конфликтующих флагов `CREATE_NO_WINDOW | DETACHED_PROCESS`.
+### Безопасность
+- **Защита от Zip Slip / Path Traversal**: добавлена строгая проверка путей (`safe_join_under`) во всех распаковщиках модпаков и архивов (`.mrpack`, FTB, Technic, Horizon `.zip`, миры, автообновление модов и ассетов). Вредоносные пути с `..`, абсолютные пути, диски Windows и выход через симлинки за пределы папки сборки теперь блокируются.
 
-### Новые возможности и улучшения интерфейса
-- **Кнопки Refresh («Обновить») и Update («Обновить версии») везде**: добавлены во все 4 вкладки — **Моды, Ресурспаки, Шейдеры и Датапаки** (отдельно пересканирование папки + догрузка иконок и отдельно обновление версий).
-- **Иконки ассетов с CurseForge и Modrinth**: добавлена фоновая батч-подгрузка иконок с CurseForge по отпечаткам `MurmurHash2` (`/v1/fingerprints/432` + `/v1/mods`) в дополнение к встроенным иконкам из `.jar`/`.zip` и иконкам с Modrinth.
-- **Точный курсор руки при перетаскивании**: на карточках сборок и аккаунтов теперь обычный курсор (`pointer`), при наведении на точки `⋮⋮` — открытая рука (`grab`), а при зажатии мыши — зажатая рука (`grabbing`).
+### Новые возможности и улучшения
+- **Динамический каталог версий Horizon (Rust)**: убран хардкод версий (`26.3`, `latest`). Лаунчер теперь листает страницы GitHub Releases, отфильтровывает игровые сборки и читает `sdk.json` (`build.game`) для автоматической группировки по версиям Minecraft (`26.4.1`, `26.3`, `0.2.x (Legacy)` и т.д.) — новые версии вроде `27.1` будут появляться сами. Также добавлена кроссплатформенная загрузка и распаковка архивов Horizon (Linux `.tar.gz`, Windows и macOS `.zip`).
+- **Переработка вкладки «Ely.by & Skin Patcher»**:
+  - При выборе **Никогда** в *Использовать систему скинов Ely.by* нижний блок настроек патчера полностью скрывается (с сохранением выбранных параметров), а при запуске игры не добавляются никакие `-javaagent` и `-Dauthlibinjector.*` флаги.
+  - Режим патчера **Отключён** заменён на **Свой (Custom)** с выбором собственного `.jar` файла патчера и опциональным полем аргументов для `-javaagent` / JVM.
+  - Добавлена безопасная миграция старых конфигов: устаревшее значение `Disabled` автоматически переводится в режим `Никогда` без ошибок чтения настроек.
+- **Проверка никнейма для Offline-аккаунтов**: добавлена валидация по правилам Minecraft (`3–16` символов, только латиница, цифры и `_`) с показом понятной ошибки прямо в окне добавления аккаунта.
+- **Актуализация лицензии MPL-2.0**: обновлены все упоминания лицензии в `Cargo.toml`, `README.md`, `README.ru.md`, пакетных метаданных Linux и окне «О программе» в соответствии с файлом `LICENSE`.

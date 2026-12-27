@@ -13,14 +13,15 @@ pub enum AuthAgentBackend {
     #[default]
     AuthlibInjector,
     Loki,
-    Disabled,
+    #[serde(alias = "Disabled")]
+    Custom,
 }
 
 impl AuthAgentBackend {
     pub fn from_index(idx: i32) -> Self {
         match idx {
             1 => AuthAgentBackend::Loki,
-            2 => AuthAgentBackend::Disabled,
+            2 => AuthAgentBackend::Custom,
             _ => AuthAgentBackend::AuthlibInjector,
         }
     }
@@ -29,7 +30,7 @@ impl AuthAgentBackend {
         match self {
             AuthAgentBackend::AuthlibInjector => 0,
             AuthAgentBackend::Loki => 1,
-            AuthAgentBackend::Disabled => 2,
+            AuthAgentBackend::Custom => 2,
         }
     }
 
@@ -37,7 +38,7 @@ impl AuthAgentBackend {
         match self {
             AuthAgentBackend::AuthlibInjector => "authlib-injector",
             AuthAgentBackend::Loki => "unmojang/Loki",
-            AuthAgentBackend::Disabled => "Отключён",
+            AuthAgentBackend::Custom => "Custom",
         }
     }
 }
@@ -974,6 +975,8 @@ pub struct LauncherConfig {
     pub auth_agent_version: String,
     #[serde(default)]
     pub custom_patcher_path: String,
+    #[serde(default)]
+    pub custom_patcher_args: String,
     #[serde(default = "default_true")]
     pub patcher_prefetch_metadata: bool,
     #[serde(default)]
@@ -1248,6 +1251,7 @@ impl Default for LauncherConfig {
             auth_agent_backend: AuthAgentBackend::AuthlibInjector,
             auth_agent_version: default_patcher_ver(),
             custom_patcher_path: String::new(),
+            custom_patcher_args: String::new(),
             patcher_prefetch_metadata: true,
             discord_rpc_game: false,
             legacy_online_fixes: false,

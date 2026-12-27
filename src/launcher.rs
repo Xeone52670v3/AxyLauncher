@@ -832,7 +832,7 @@ where
             ));
         }
 
-        // Determine executable path (extract tar.gz if needed, else chmod +x)
+        // Determine executable path (extract tar.gz or zip if needed, else chmod +x)
         let exec_path = if asset.name.ends_with(".tar.gz") || asset.name.ends_with(".tgz") {
             prog_cb(0.75, "Распаковка архива Horizon...".to_string());
             let extract_dir = horizon_dir.join("extracted");
@@ -849,6 +849,12 @@ where
             if !status.success() {
                 return Err(anyhow!("Не удалось распаковать архив Horizon tar.gz"));
             }
+            find_first_executable_in_dir(&extract_dir).unwrap_or(asset_path.clone())
+        } else if asset.name.ends_with(".zip") {
+            prog_cb(0.75, "Распаковка архива Horizon...".to_string());
+            let extract_dir = horizon_dir.join("extracted");
+            tokio::fs::create_dir_all(&extract_dir).await?;
+            crate::meta::extract_generic_zip(&asset_path, &extract_dir)?;
             find_first_executable_in_dir(&extract_dir).unwrap_or(asset_path.clone())
         } else {
             #[cfg(unix)]
@@ -1900,32 +1906,30 @@ where
         config.elyby_skin_mode
     };
     // elyby_mode: 0=Never, 1=Always (except custom), 2=With Ely.by, 3=With Ely.by & Offline
-    let effective_auth_url: Option<String> = match account.account_type {
-        AccountType::CustomYggdrasil | AccountType::LittleSkin => account.auth_server_url.clone(),
-        AccountType::ElyBy => {
-            if elyby_mode == 0 {
-                None
-            } else {
-                Some(
-                    account
-                        .auth_server_url
-                        .clone()
-                        .unwrap_or_else(|| "https://authserver.ely.by".to_string()),
-                )
+    let effective_auth_url: Option<String> = if elyby_mode == 0 {
+        None
+    } else {
+        match account.account_type {
+            AccountType::CustomYggdrasil | AccountType::LittleSkin => account.auth_server_url.clone(),
+            AccountType::ElyBy => Some(
+                account
+                    .auth_server_url
+                    .clone()
+                    .unwrap_or_else(|| "https://authserver.ely.by".to_string()),
+            ),
+            AccountType::Offline => {
+                if elyby_mode == 1 || elyby_mode == 3 {
+                    Some("https://authserver.ely.by".to_string())
+                } else {
+                    None
+                }
             }
-        }
-        AccountType::Offline => {
-            if elyby_mode == 1 || elyby_mode == 3 {
-                Some("https://authserver.ely.by".to_string())
-            } else {
-                None
-            }
-        }
-        AccountType::Microsoft => {
-            if elyby_mode == 1 {
-                Some("https://authserver.ely.by".to_string())
-            } else {
-                None
+            AccountType::Microsoft => {
+                if elyby_mode == 1 {
+                    Some("https://authserver.ely.by".to_string())
+                } else {
+                    None
+                }
             }
         }
     };
@@ -1945,8 +1949,50 @@ where
         let use_custom_jar = !config.custom_patcher_path.trim().is_empty() && custom_jar.is_file();
 
         match effective_backend {
-            AuthAgentBackend::Disabled => {
-                log_cb("[Auth] Authlib patcher agent is disabled in settings.".to_string());
+            AuthAgentBackend::Custom => {
+                if use_custom_jar {
+                    let raw_args = config.custom_patcher_args.trim();
+                    if raw_args.is_empty() {
+                        log_cb(format!(
+                            "[Custom Patcher] Injecting agent: {}",
+                            custom_jar.display()
+                        ));
+                        extra_jvm_args.push(format!("-javaagent:{}", custom_jar.display()));
+                    } else if raw_args.starts_with('=') {
+                        log_cb(format!(
+                            "[Custom Patcher] Injecting agent: {}{}",
+                            custom_jar.display(),
+                            raw_args
+                        ));
+                        extra_jvm_args.push(format!(
+                            "-javaagent:{}{}",
+                            custom_jar.display(),
+                            raw_args
+                        ));
+                    } else if raw_args.starts_with('-') {
+                        log_cb(format!(
+                            "[Custom Patcher] Injecting agent: {} + extra JVM args",
+                            custom_jar.display()
+                        ));
+                        extra_jvm_args.push(format!("-javaagent:{}", custom_jar.display()));
+                        for arg in raw_args.split_whitespace() {
+                            extra_jvm_args.push(arg.to_string());
+                        }
+                    } else {
+                        log_cb(format!(
+                            "[Custom Patcher] Injecting agent: {}={}",
+                            custom_jar.display(),
+                            raw_args
+                        ));
+                        extra_jvm_args.push(format!(
+                            "-javaagent:{}={}",
+                            custom_jar.display(),
+                            raw_args
+                        ));
+                    }
+                } else {
+                    log_cb("[Custom Patcher] No valid .jar path configured — skipping agent injection.".to_string());
+                }
             }
             AuthAgentBackend::Loki => {
                 if use_custom_jar {

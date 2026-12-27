@@ -68,6 +68,13 @@ pub struct AssetVersionInfo {
     pub download_url: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct HorizonVersionCatalog {
+    pub releases: Vec<HorizonRelease>,
+    pub mc_versions: Vec<String>,
+    pub tags_by_mc: std::collections::HashMap<String, Vec<String>>,
+}
+
 pub struct MetaClient {
     http: reqwest::Client,
     prism_base: String,
@@ -75,6 +82,7 @@ pub struct MetaClient {
     optifine_base: String,
     horizon_repo: String,
     curseforge_key: String,
+    horizon_cache: tokio::sync::RwLock<Option<HorizonVersionCatalog>>,
 }
 
 impl MetaClient {
@@ -121,6 +129,7 @@ impl MetaClient {
             optifine_base: cfg.optifine_repo_url.trim_end_matches('/').to_string(),
             horizon_repo: cfg.horizon_repo_url.trim_end_matches('/').to_string(),
             curseforge_key: cfg.curseforge_api_key.clone(),
+            horizon_cache: tokio::sync::RwLock::new(None),
         })
     }
 
@@ -143,6 +152,7 @@ impl MetaClient {
             optifine_base: optifine_base.trim_end_matches('/').to_string(),
             horizon_repo: horizon_repo.trim_end_matches('/').to_string(),
             curseforge_key: curseforge_key.to_string(),
+            horizon_cache: tokio::sync::RwLock::new(None),
         })
     }
 
@@ -281,74 +291,222 @@ impl MetaClient {
                 Ok(versions.into_iter().map(|v| v.full_version()).collect())
             }
             LoaderType::Horizon => {
-                let mut tags = Vec::new();
-                if let Ok(releases) = self.fetch_horizon_releases().await {
-                    for r in releases {
-                        if !r.tag_name.trim().is_empty() && !tags.contains(&r.tag_name) {
-                            tags.push(r.tag_name);
+                if let Ok(cat) = self.fetch_horizon_catalog().await {
+                    let mut tags = if mc_version.is_empty() || mc_version == "latest" {
+                        let mut all: Vec<String> = cat
+                            .releases
+                            .iter()
+                            .map(|r| r.tag_name.clone())
+                            .collect();
+                        if !all.iter().any(|t| t == "latest") {
+                            all.insert(0, "latest".to_string());
                         }
+                        all
+                    } else if let Some(list) = cat.tags_by_mc.get(mc_version) {
+                        list.clone()
+                    } else {
+                        cat.releases
+                            .iter()
+                            .map(|r| r.tag_name.clone())
+                            .collect()
+                    };
+                    if tags.is_empty() {
+                        tags.push("latest".to_string());
                     }
+                    return Ok(tags);
                 }
-                if tags.is_empty() {
-                    let tags_url = self.horizon_repo.replace("/releases", "/tags");
-                    if let Ok(resp) = self
-                        .http
-                        .get(&tags_url)
-                        .header("Accept", "application/vnd.github+json")
-                        .send()
-                        .await
-                    {
-                        if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
-                            for item in arr {
-                                if let Some(name) = item["name"].as_str() {
-                                    let t = name.trim().to_string();
-                                    if !t.is_empty() && !tags.contains(&t) {
-                                        tags.push(t);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if tags.is_empty() {
-                    tags.push("latest".to_string());
-                } else if !tags.iter().any(|t| t == "latest") {
-                    tags.insert(0, "latest".to_string());
-                }
-                Ok(tags)
+                Ok(vec!["latest".to_string()])
             }
         }
     }
 
-    /// Fetch Horizon (Minecraft on Rust — `horizon-rust/horizon`) GitHub releases
-    pub async fn fetch_horizon_releases(&self) -> Result<Vec<HorizonRelease>> {
-        let resp = self
-            .http
-            .get(&self.horizon_repo)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .with_context(|| {
-                format!(
-                    "Ошибка подключения к репозиторию Horizon (Rust): {}",
-                    self.horizon_repo
-                )
-            })?
-            .error_for_status()?;
-        let releases = resp.json::<Vec<HorizonRelease>>().await?;
-        Ok(releases)
+    fn is_horizon_game_asset(a: &HorizonReleaseAsset) -> bool {
+        let n = a.name.to_lowercase();
+        n.starts_with("horizon-")
+            && !n.starts_with("horizon-launcher-")
+            && !n.starts_with("horizon-server-")
+            && !n.starts_with("horizon-source-")
     }
 
-    /// Resolve Linux x86_64 release asset for a given Horizon tag (or latest)
+    fn is_horizon_game_release(r: &HorizonRelease) -> bool {
+        !r.tag_name.starts_with("launcher@")
+            && !r.tag_name.starts_with("sdk-")
+            && !r.tag_name.starts_with("mod-index-")
+            && r.assets.iter().any(Self::is_horizon_game_asset)
+    }
+
+    /// Fetch Horizon (Minecraft on Rust — `horizon-rust/horizon`) GitHub releases across pages 1..=3
+    /// so both recent `nightly*` builds and older `v0.2.x` builds are included.
+    pub async fn fetch_horizon_releases(&self) -> Result<Vec<HorizonRelease>> {
+        let mut all_releases: Vec<HorizonRelease> = Vec::new();
+        for page in 1..=3u32 {
+            let url = if self.horizon_repo.contains("per_page=") {
+                if page == 1 {
+                    self.horizon_repo.clone()
+                } else {
+                    break;
+                }
+            } else if self.horizon_repo.contains('?') {
+                format!("{}&per_page=100&page={}", self.horizon_repo, page)
+            } else {
+                format!("{}?per_page=100&page={}", self.horizon_repo, page)
+            };
+            let resp = self
+                .http
+                .get(&url)
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                .with_context(|| {
+                    format!(
+                        "Ошибка подключения к репозиторию Horizon (Rust): {}",
+                        self.horizon_repo
+                    )
+                })?
+                .error_for_status()?;
+            let batch = resp.json::<Vec<HorizonRelease>>().await?;
+            let count = batch.len();
+            all_releases.extend(batch);
+            if count < 100 {
+                break;
+            }
+        }
+        Ok(all_releases)
+    }
+
+    /// Build & cache a catalog mapping Minecraft versions (from `sdk.json` `build.game`, e.g. `26.4.1`, `26.3`,
+    /// plus `0.2.x (Legacy)` for older pre-nightly builds) to Horizon release tags.
+    pub async fn fetch_horizon_catalog(&self) -> Result<HorizonVersionCatalog> {
+        if let Some(cached) = self.horizon_cache.read().await.clone() {
+            return Ok(cached);
+        }
+
+        let raw = self.fetch_horizon_releases().await?;
+        let mut game_releases: Vec<HorizonRelease> = raw
+            .iter()
+            .filter(|r| Self::is_horizon_game_release(r))
+            .cloned()
+            .collect();
+        if game_releases.is_empty() {
+            game_releases = raw
+                .into_iter()
+                .filter(|r| !r.tag_name.trim().is_empty() && !r.assets.is_empty())
+                .collect();
+        }
+
+        // Concurrently fetch `sdk.json` for releases that include it to detect exact MC version (`build.game`)
+        let http = self.http.clone();
+        let sdk_jobs: Vec<(usize, String)> = game_releases
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, r)| {
+                r.assets
+                    .iter()
+                    .find(|a| a.name == "sdk.json")
+                    .map(|a| (idx, a.browser_download_url.clone()))
+            })
+            .collect();
+
+        let sdk_results: Vec<(usize, Option<String>)> = stream::iter(sdk_jobs)
+            .map(|(idx, url)| {
+                let http = http.clone();
+                async move {
+                    let game = match http.get(&url).send().await {
+                        Ok(resp) if resp.status().is_success() => resp
+                            .json::<serde_json::Value>()
+                            .await
+                            .ok()
+                            .and_then(|v| v["build"]["game"].as_str().map(|s| s.trim().to_string()))
+                            .filter(|s| !s.is_empty()),
+                        _ => None,
+                    };
+                    (idx, game)
+                }
+            })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+
+        let mut idx_to_game: std::collections::HashMap<usize, String> =
+            std::collections::HashMap::new();
+        for (idx, g_opt) in sdk_results {
+            if let Some(g) = g_opt {
+                idx_to_game.insert(idx, g);
+            }
+        }
+
+        let mut mc_versions: Vec<String> = Vec::new();
+        let mut tags_by_mc: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+
+        for (idx, r) in game_releases.iter().enumerate() {
+            let bucket = idx_to_game
+                .get(&idx)
+                .cloned()
+                .unwrap_or_else(|| "0.2.x (Legacy)".to_string());
+            if !mc_versions.contains(&bucket) {
+                mc_versions.push(bucket.clone());
+            }
+            let entry = tags_by_mc.entry(bucket).or_default();
+            if !entry.contains(&r.tag_name) {
+                entry.push(r.tag_name.clone());
+            }
+        }
+
+        // Keep concrete MC versions first (newest first, e.g. 26.4.1, 26.3), then 0.2.x (Legacy), then latest
+        mc_versions.sort_by(|a, b| {
+            let a_leg = a.contains("Legacy");
+            let b_leg = b.contains("Legacy");
+            match (a_leg, b_leg) {
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                _ => {
+                    let va = crate::updater::parse_ver_tuple(a);
+                    let vb = crate::updater::parse_ver_tuple(b);
+                    vb.cmp(&va)
+                }
+            }
+        });
+        if !mc_versions.iter().any(|v| v == "latest") {
+            mc_versions.push("latest".to_string());
+        }
+
+        let catalog = HorizonVersionCatalog {
+            releases: game_releases,
+            mc_versions,
+            tags_by_mc,
+        };
+        *self.horizon_cache.write().await = Some(catalog.clone());
+        Ok(catalog)
+    }
+
+    pub async fn fetch_horizon_mc_versions(&self) -> Vec<String> {
+        match self.fetch_horizon_catalog().await {
+            Ok(cat) if !cat.mc_versions.is_empty() => cat.mc_versions,
+            _ => vec!["26.4.1".to_string(), "26.3".to_string(), "latest".to_string()],
+        }
+    }
+
+    /// Resolve OS- and arch-appropriate Horizon game client asset for a given tag (or latest)
     pub async fn fetch_horizon_linux_asset(
         &self,
         wanted_tag: &str,
     ) -> Result<(String, HorizonReleaseAsset)> {
-        let releases = self.fetch_horizon_releases().await?;
+        let releases = match self.fetch_horizon_catalog().await {
+            Ok(cat) if !cat.releases.is_empty() => cat.releases,
+            _ => self.fetch_horizon_releases().await?,
+        };
+        let is_game_asset = Self::is_horizon_game_asset;
         let chosen = if wanted_tag.is_empty() || wanted_tag == "latest" {
             releases
                 .iter()
-                .find(|r| !r.assets.is_empty())
+                .find(|r| {
+                    !r.tag_name.starts_with("launcher@")
+                        && !r.tag_name.starts_with("sdk-")
+                        && !r.tag_name.starts_with("mod-index-")
+                        && r.assets.iter().any(is_game_asset)
+                })
+                .or_else(|| releases.iter().find(|r| !r.assets.is_empty()))
                 .or_else(|| releases.first())
         } else {
             releases
@@ -358,37 +516,81 @@ impl MetaClient {
         }
         .ok_or_else(|| anyhow!("В репозитории Horizon не найдено релизов"))?;
 
-        // Prefer Linux x86_64 AppImage or Linux client binary/archive (avoid server-only if desktop exists)
-        let asset = chosen
-            .assets
-            .iter()
-            .find(|a| {
-                let n = a.name.to_lowercase();
-                n.ends_with(".appimage") && !n.contains("arm64") && !n.contains("aarch64")
-            })
-            .or_else(|| {
-                chosen.assets.iter().find(|a| {
+        let is_arm64 = cfg!(target_arch = "aarch64");
+        let asset = if cfg!(target_os = "windows") {
+            chosen
+                .assets
+                .iter()
+                .find(|a| {
                     let n = a.name.to_lowercase();
-                    n.contains("linux")
-                        && !n.contains("server")
+                    is_game_asset(a)
+                        && n.contains("windows")
+                        && if is_arm64 {
+                            n.contains("arm64") || n.contains("aarch64")
+                        } else {
+                            n.contains("x64") || n.contains("x86_64")
+                        }
+                })
+                .or_else(|| {
+                    chosen
+                        .assets
+                        .iter()
+                        .find(|a| is_game_asset(a) && a.name.to_lowercase().contains("windows"))
+                })
+        } else if cfg!(target_os = "macos") {
+            chosen
+                .assets
+                .iter()
+                .find(|a| {
+                    let n = a.name.to_lowercase();
+                    is_game_asset(a)
+                        && n.contains("macos")
+                        && if is_arm64 {
+                            n.contains("arm64") || n.contains("aarch64")
+                        } else {
+                            n.contains("x64") || n.contains("x86_64")
+                        }
+                })
+                .or_else(|| {
+                    chosen
+                        .assets
+                        .iter()
+                        .find(|a| is_game_asset(a) && a.name.to_lowercase().contains("macos"))
+                })
+        } else {
+            // Linux: prefer glibc client tar.gz, then musl, then AppImage, avoiding launcher/server/source
+            chosen
+                .assets
+                .iter()
+                .find(|a| {
+                    let n = a.name.to_lowercase();
+                    is_game_asset(a)
+                        && n.contains("linux")
+                        && !n.contains("musl")
                         && !n.contains("arm64")
                         && !n.contains("aarch64")
                 })
-            })
-            .or_else(|| {
-                chosen
-                    .assets
-                    .iter()
-                    .find(|a| a.name.to_lowercase().contains("linux"))
-            })
-            .or_else(|| chosen.assets.first())
-            .cloned()
-            .ok_or_else(|| {
-                anyhow!(
-                    "В релизе Horizon {} отсутствуют файлы для Linux",
-                    chosen.tag_name
-                )
-            })?;
+                .or_else(|| {
+                    chosen
+                        .assets
+                        .iter()
+                        .find(|a| is_game_asset(a) && a.name.to_lowercase().contains("linux"))
+                })
+                .or_else(|| {
+                    chosen.assets.iter().find(|a| {
+                        let n = a.name.to_lowercase();
+                        n.ends_with(".appimage") && !n.contains("arm64") && !n.contains("aarch64")
+                    })
+                })
+        }
+        .or_else(|| chosen.assets.first())
+        .cloned()
+        .ok_or_else(|| {
+            anyhow!(
+                "В релизе Horizon {} отсутствуют подходящие файлы клиента",
+                chosen.tag_name
+            )
+        })?;
 
         Ok((chosen.tag_name.clone(), asset))
     }
@@ -1037,8 +1239,14 @@ impl MetaClient {
                                                     let url_str = f["url"].as_str().unwrap_or("");
                                                     if !name_str.is_empty() && !url_str.is_empty() {
                                                         let clean_p = path_str.trim_start_matches("./").trim_start_matches('/');
-                                                        let dest = instance_mc_dir.join(clean_p).join(name_str);
-                                                        tasks.push((url_str.to_string(), dest));
+                                                        let combined = if clean_p.is_empty() {
+                                                            name_str.to_string()
+                                                        } else {
+                                                            format!("{}/{}", clean_p.trim_end_matches('/'), name_str)
+                                                        };
+                                                        if let Some(dest) = safe_join_under(&instance_mc_dir, &combined) {
+                                                            tasks.push((url_str.to_string(), dest));
+                                                        }
                                                     }
                                                 }
                                                 self.download_modpack_files(tasks).await;
@@ -1189,8 +1397,9 @@ impl MetaClient {
 
                     for f in mr_idx.files {
                         if let Some(url) = f.downloads.first() {
-                            let dest = instance_mc_dir.join(&f.path);
-                            file_downloads.push((url.clone(), dest));
+                            if let Some(dest) = safe_join_under(instance_mc_dir, &f.path) {
+                                file_downloads.push((url.clone(), dest));
+                            }
                         }
                     }
                 }
@@ -1214,7 +1423,9 @@ impl MetaClient {
                 };
 
                 if let Some(rel_path) = rel.filter(|s| !s.is_empty()) {
-                    let out_path = instance_mc_dir.join(rel_path);
+                    let Some(out_path) = safe_join_under(instance_mc_dir, rel_path) else {
+                        continue;
+                    };
                     if let Some(parent) = out_path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
@@ -1356,8 +1567,14 @@ impl MetaClient {
                     let url_str = f["url"].as_str().unwrap_or("");
                     if !name_str.is_empty() && !url_str.is_empty() {
                         let clean_p = path_str.trim_start_matches("./").trim_start_matches('/');
-                        let dest = instance_mc_dir.join(clean_p).join(name_str);
-                        tasks.push((url_str.to_string(), dest));
+                        let combined = if clean_p.is_empty() {
+                            name_str.to_string()
+                        } else {
+                            format!("{}/{}", clean_p.trim_end_matches('/'), name_str)
+                        };
+                        if let Some(dest) = safe_join_under(instance_mc_dir, &combined) {
+                            tasks.push((url_str.to_string(), dest));
+                        }
                     }
                 }
                 self.download_modpack_files(tasks).await;
@@ -1377,10 +1594,15 @@ impl MetaClient {
             req = req.header("x-api-key", &self.curseforge_key);
         }
         let bytes = req.send().await?.error_for_status()?.bytes().await?;
+        let safe_archive_name = Path::new(&filename)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .unwrap_or("modpack_version.mrpack");
         let tmp_archive = instance_mc_dir
             .parent()
             .unwrap_or(instance_mc_dir)
-            .join(&filename);
+            .join(safe_archive_name);
         tokio::fs::write(&tmp_archive, &bytes).await?;
 
         let parsed = self
@@ -2485,7 +2707,9 @@ impl MetaClient {
             if let Ok(resp_file) = self.http.get(dl_url).send().await {
                 if resp_file.status().is_success() {
                     if let Ok(bytes) = resp_file.bytes().await {
-                        let new_path = mods_dir.join(new_fname);
+                        let Some(new_path) = safe_join_under(mods_dir, new_fname) else {
+                            continue;
+                        };
                         if tokio::fs::write(&new_path, &bytes).await.is_ok() {
                             if &new_path != old_path {
                                 let _ = tokio::fs::remove_file(old_path).await;
@@ -2609,7 +2833,9 @@ impl MetaClient {
             if let Ok(resp_file) = self.http.get(dl_url).send().await {
                 if resp_file.status().is_success() {
                     if let Ok(bytes) = resp_file.bytes().await {
-                        let new_path = dir.join(new_fname);
+                        let Some(new_path) = safe_join_under(dir, new_fname) else {
+                            continue;
+                        };
                         if tokio::fs::write(&new_path, &bytes).await.is_ok() {
                             if &new_path != old_path {
                                 let _ = tokio::fs::remove_file(old_path).await;
@@ -3102,7 +3328,62 @@ impl MetaClient {
     }
 }
 
-fn extract_generic_zip(zip_path: &Path, dest_dir: &Path) -> Result<()> {
+/// Safely join an untrusted relative path (from a ZIP archive or modpack manifest)
+/// underneath `base_dir`, rejecting Zip Slip / path traversal (`..`, backslashes,
+/// absolute paths, Windows drive prefixes, NUL bytes, and symlink escapes).
+pub fn safe_join_under(base_dir: &Path, raw_rel: &str) -> Option<std::path::PathBuf> {
+    if raw_rel.is_empty() || raw_rel.contains('\0') {
+        return None;
+    }
+    let normalized = raw_rel.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return None;
+    }
+    // Reject Windows drive-letter prefixes like `C:...` even when running on Unix
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+
+    let mut rel_clean = std::path::PathBuf::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            std::path::Component::Normal(part) => {
+                let s = part.to_str()?;
+                if s.is_empty() || s == "." || s == ".." || s.contains(':') {
+                    return None;
+                }
+                rel_clean.push(part);
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    if rel_clean.as_os_str().is_empty() {
+        return None;
+    }
+
+    let candidate = base_dir.join(&rel_clean);
+    if let Ok(canon_base) = std::fs::canonicalize(base_dir) {
+        // Walk up to the deepest existing ancestor and verify it stays inside `canon_base`
+        let mut check = candidate.as_path();
+        while !check.exists() {
+            match check.parent() {
+                Some(p) => check = p,
+                None => return None,
+            }
+        }
+        let canon_ancestor = std::fs::canonicalize(check).ok()?;
+        if !canon_ancestor.starts_with(&canon_base) {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
+pub fn extract_generic_zip(zip_path: &Path, dest_dir: &Path) -> Result<()> {
     let file = std::fs::File::open(zip_path)?;
     let mut zip = zip::ZipArchive::new(file)?;
     for i in 0..zip.len() {
@@ -3110,7 +3391,9 @@ fn extract_generic_zip(zip_path: &Path, dest_dir: &Path) -> Result<()> {
         if entry.is_dir() {
             continue;
         }
-        let out_path = dest_dir.join(entry.name());
+        let Some(out_path) = safe_join_under(dest_dir, entry.name()) else {
+            continue;
+        };
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -3627,10 +3910,9 @@ pub fn extract_world_zip(zip_path: &Path, saves_dir: &Path, fallback_name: &str)
         } else {
             name.as_str()
         };
-        if rel.is_empty() || rel.contains("..") {
+        let Some(out_path) = safe_join_under(&target_root, rel) else {
             continue;
-        }
-        let out_path = target_root.join(rel);
+        };
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -3760,4 +4042,77 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_join_under_blocks_zip_slip_and_traversal() {
+        let tmp = std::env::temp_dir().join(format!(
+            "axylauncher_zipslip_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        // Malicious traversal / absolute / Windows drive / NUL paths must all be rejected
+        for evil in [
+            "../evil.exe",
+            "../../Startup/evil.bat",
+            "..\\..\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\evil.bat",
+            "mods/../../outside.jar",
+            "/etc/cron.d/pwn",
+            "\\Windows\\System32\\evil.dll",
+            "C:\\Users\\Public\\evil.exe",
+            "D:/evil.bat",
+            "mods/bad\0name.jar",
+            "",
+            ".",
+            "..",
+        ] {
+            assert!(
+                safe_join_under(&tmp, evil).is_none(),
+                "Expected path traversal '{}' to be rejected",
+                evil
+            );
+        }
+
+        // Legitimate nested paths must succeed and stay inside `tmp`
+        let ok1 = safe_join_under(&tmp, "mods/sodium-fabric.jar").unwrap();
+        assert_eq!(ok1, tmp.join("mods").join("sodium-fabric.jar"));
+        let ok2 = safe_join_under(&tmp, "./config/iris.properties").unwrap();
+        assert_eq!(ok2, tmp.join("config").join("iris.properties"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_generic_zip_skips_zip_slip_entries() {
+        let tmp = std::env::temp_dir().join(format!(
+            "axylauncher_extract_zipslip_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dest = tmp.join("mc");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let zip_path = tmp.join("malicious.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            w.start_file("../escaped.txt", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"pwned").unwrap();
+            w.start_file("mods/safe.jar", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"ok").unwrap();
+            w.finish().unwrap();
+        }
+
+        extract_generic_zip(&zip_path, &dest).unwrap();
+        assert!(!tmp.join("escaped.txt").exists(), "Zip slip file must NOT be written outside dest");
+        assert!(dest.join("mods/safe.jar").is_file(), "Safe mod file should be extracted");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

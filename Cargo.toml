@@ -1,9 +1,9 @@
 [package]
 name = "axylauncher"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2021"
 description = "AxyLauncher — Minecraft launcher in Rust inspired by FreesmLauncher with Material Design 3 UI"
-license = "GPL-3.0-only"
+license = "MPL-2.0"
 
 [dependencies]
 slint = { version = "1", features = ["unstable-winit-030"] }

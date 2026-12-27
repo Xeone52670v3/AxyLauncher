@@ -7,7 +7,7 @@ priority: "optional"
 maintainer: "Xeone52670v3"
 description: "Minecraft launcher in Rust with Material Design 3 UI"
 homepage: "https://github.com/Xeone52670v3/AxyLauncher"
-license: "GPL-3.0-only"
+license: "MPL-2.0"
 contents:
   - src: target/release/axylauncher
     dst: /usr/bin/axylauncher

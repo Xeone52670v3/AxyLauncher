@@ -175,7 +175,19 @@ pub fn save_config_to(config_dir: &Path, cfg: &LauncherConfig) {
 
 fn parse_config_file(path: &Path) -> Option<LauncherConfig> {
     let content = std::fs::read_to_string(path).ok()?;
+    let was_legacy_disabled = serde_json::from_str::<serde_json::Value>(&content)
+        .ok()
+        .and_then(|v| {
+            v.get("auth_agent_backend")
+                .and_then(|b| b.as_str())
+                .map(|s| s == "Disabled")
+        })
+        .unwrap_or(false);
     let mut cfg = serde_json::from_str::<LauncherConfig>(&content).ok()?;
+    if was_legacy_disabled {
+        cfg.elyby_skin_mode = 0; // Never
+        cfg.auth_agent_backend = crate::models::AuthAgentBackend::AuthlibInjector;
+    }
     if cfg.meta_url.trim().is_empty() || cfg.meta_url.contains("prismlauncher") {
         cfg.meta_url = DEFAULT_FREESM_META_URL.to_string();
     }
@@ -334,6 +346,29 @@ mod tests {
 
         let recovered = load_config_from(&dir, &dir);
         assert_eq!(recovered.language, "en");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_disabled_auth_agent_backend_to_never() {
+        let dir = make_temp_dir("legacy_disabled_patcher");
+        let mut cfg = LauncherConfig::default();
+        cfg.elyby_skin_mode = 2;
+        let mut val = serde_json::to_value(&cfg).unwrap();
+        val["auth_agent_backend"] = serde_json::Value::String("Disabled".to_string());
+        std::fs::write(
+            dir.join(CONFIG_FILENAME),
+            serde_json::to_string_pretty(&val).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_config_from(&dir, &dir);
+        assert_eq!(loaded.elyby_skin_mode, 0);
+        assert_eq!(
+            loaded.auth_agent_backend,
+            crate::models::AuthAgentBackend::AuthlibInjector
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

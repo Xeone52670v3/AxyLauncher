@@ -2257,7 +2257,7 @@ export component MainWindow inherits Window {
 
     // === ALL FREESMLAUNCHER GLOBAL SETTINGS (EXACT 8 SIDEBAR PAGES + SUBTABS) ===
     in-out property <int> settings-subtab: 0; // 0=Лаунчер, 1=Minecraft, 2=Java, 3=Язык, 4=Прокси, 5=Внешние инструменты, 6=API, 7=О программе
-    in-out property <string> app-version: "0.5.3";
+    in-out property <string> app-version: "0.5.4";
     in-out property <string> app-repo-url: "https://github.com/Xeone52670v3/AxyLauncher";
     in-out property <bool> show-folders-menu: false;
     in-out property <bool> show-instance-context-menu: false;
@@ -2391,9 +2391,11 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-show-total-playtime: true;
     in-out property <bool> setting-always-show-hours: false;
     in-out property <int> setting-elyby-skin-mode: 2; // 0=Never, 1=Always, 2=With Ely.by, 3=Ely.by+Offline
-    in-out property <int> setting-auth-backend-idx: 0; // 0=authlib-injector, 1=Loki, 2=Disabled
+    in-out property <int> setting-auth-backend-idx: 0; // 0=authlib-injector, 1=Loki, 2=Custom
     in-out property <string> setting-auth-agent-version: "Последняя (авто)";
     in-out property <string> setting-custom-patcher-path: "";
+    in-out property <string> setting-custom-patcher-args: "";
+    in-out property <string> auth-error-text: "";
     in-out property <bool> setting-patcher-prefetch: true;
     in-out property <[string]> available-patcher-versions: ["Последняя (авто)", "1.2.5", "1.2.4", "1.2.3", "1.2.2", "1.2.1", "1.2.0"];
     in-out property <bool> setting-discord-rpc-game: false;
@@ -5253,21 +5255,24 @@ export component MainWindow inherits Window {
                                         M3Chip { horizontal-stretch: 1; text: Tr.t("С Ely.by"); selected: root.edit-custom-elyby-mode == 2; clicked => { root.edit-custom-elyby-mode = 2; } }
                                         M3Chip { horizontal-stretch: 1; text: "Ely.by + Offline"; selected: root.edit-custom-elyby-mode == 3; clicked => { root.edit-custom-elyby-mode = 3; } }
                                     }
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text { text: Tr.t("Патчер скинов / авторизации:"); color: M3.on-surface-variant; font-size: 11px; vertical-alignment: center; }
-                                        M3Chip { text: Tr.t("↻ Версии"); clicked => { root.refresh-patcher-versions(root.edit-custom-auth-backend); } }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        M3Chip { horizontal-stretch: 1; text: "authlib-injector"; selected: root.edit-custom-auth-backend == 0; clicked => { root.edit-custom-auth-backend = 0; root.edit-custom-auth-version = "Последняя (авто)"; root.refresh-patcher-versions(0); } }
-                                        M3Chip { horizontal-stretch: 1; text: "unmojang/Loki"; selected: root.edit-custom-auth-backend == 1; clicked => { root.edit-custom-auth-backend = 1; root.edit-custom-auth-version = "Последняя (авто)"; root.refresh-patcher-versions(1); } }
-                                        M3Chip { horizontal-stretch: 1; text: Tr.t("Отключён"); selected: root.edit-custom-auth-backend == 2; clicked => { root.edit-custom-auth-backend = 2; } }
-                                    }
-                                    if root.edit-custom-auth-backend != 2 : M3Dropdown {
-                                        label: root.edit-custom-auth-backend == 1 ? Tr.t("Версия unmojang/Loki") : Tr.t("Версия authlib-injector");
-                                        current-value <=> root.edit-custom-auth-version;
-                                        options: root.available-patcher-versions;
+                                    if root.edit-custom-elyby-mode != 0 : VerticalLayout {
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text { text: Tr.t("Патчер скинов / авторизации:"); color: M3.on-surface-variant; font-size: 11px; vertical-alignment: center; }
+                                            if root.edit-custom-auth-backend != 2 : M3Chip { text: Tr.t("↻ Версии"); clicked => { root.refresh-patcher-versions(root.edit-custom-auth-backend); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            M3Chip { horizontal-stretch: 1; text: "authlib-injector"; selected: root.edit-custom-auth-backend == 0; clicked => { root.edit-custom-auth-backend = 0; root.edit-custom-auth-version = "Последняя (авто)"; root.refresh-patcher-versions(0); } }
+                                            M3Chip { horizontal-stretch: 1; text: "unmojang/Loki"; selected: root.edit-custom-auth-backend == 1; clicked => { root.edit-custom-auth-backend = 1; root.edit-custom-auth-version = "Последняя (авто)"; root.refresh-patcher-versions(1); } }
+                                            M3Chip { horizontal-stretch: 1; text: Tr.t("Свой"); selected: root.edit-custom-auth-backend == 2; clicked => { root.edit-custom-auth-backend = 2; } }
+                                        }
+                                        if root.edit-custom-auth-backend != 2 : M3Dropdown {
+                                            label: root.edit-custom-auth-backend == 1 ? Tr.t("Версия unmojang/Loki") : Tr.t("Версия authlib-injector");
+                                            current-value <=> root.edit-custom-auth-version;
+                                            options: root.available-patcher-versions;
+                                        }
                                     }
                                 }
                                 M3Switch { label: Tr.t("Переопределить глобальные датапаки"); checked <=> root.edit-override-datapacks; }
@@ -5773,7 +5778,7 @@ export component MainWindow inherits Window {
                             btn-height: 44px;
                             text: Tr.t("Добавить аккаунт");
                             svg-path: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
-                            clicked => { root.show-add-account-modal = true; }
+                            clicked => { root.auth-error-text = ""; root.show-add-account-modal = true; }
                         }
                     }
                 }
@@ -7327,7 +7332,7 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             alignment: space-between;
                                             Text { text: Tr.t("Ely.by (система скинов) и Патчер скинов"); color: M3.on-surface; font-size: 14px; font-weight: 700; vertical-alignment: center; }
-                                            M3Chip { text: Tr.t("↻ Обновить версии"); clicked => { root.refresh-patcher-versions(root.setting-auth-backend-idx); } }
+                                            if root.setting-elyby-skin-mode != 0 && root.setting-auth-backend-idx != 2 : M3Chip { text: Tr.t("↻ Обновить версии"); clicked => { root.refresh-patcher-versions(root.setting-auth-backend-idx); } }
                                         }
                                         Text { text: Tr.t("Использовать систему скинов Ely.by:"); color: M3.on-surface-variant; font-size: 12px; }
                                         HorizontalLayout {
@@ -7337,56 +7342,84 @@ export component MainWindow inherits Window {
                                             M3Chip { horizontal-stretch: 1; text: Tr.t("С Ely.by"); selected: root.setting-elyby-skin-mode == 2; clicked => { root.setting-elyby-skin-mode = 2; } }
                                             M3Chip { horizontal-stretch: 1; text: "Ely.by + Offline"; selected: root.setting-elyby-skin-mode == 3; clicked => { root.setting-elyby-skin-mode = 3; } }
                                         }
-                                        Text { text: Tr.t("Патчер скинов и авторизации (как в FreesmLauncher):"); color: M3.on-surface-variant; font-size: 12px; }
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            M3Chip {
-                                                horizontal-stretch: 1;
-                                                text: "authlib-injector";
-                                                selected: root.setting-auth-backend-idx == 0;
-                                                clicked => {
-                                                    root.setting-auth-backend-idx = 0;
-                                                    root.setting-auth-agent-version = "Последняя (авто)";
-                                                    root.refresh-patcher-versions(0);
-                                                }
-                                            }
-                                            M3Chip {
-                                                horizontal-stretch: 1;
-                                                text: "unmojang/Loki";
-                                                selected: root.setting-auth-backend-idx == 1;
-                                                clicked => {
-                                                    root.setting-auth-backend-idx = 1;
-                                                    root.setting-auth-agent-version = "Последняя (авто)";
-                                                    root.refresh-patcher-versions(1);
-                                                }
-                                            }
-                                            M3Chip {
-                                                horizontal-stretch: 1;
-                                                text: Tr.t("Отключён");
-                                                selected: root.setting-auth-backend-idx == 2;
-                                                clicked => { root.setting-auth-backend-idx = 2; }
-                                            }
-                                        }
-                                        if root.setting-auth-backend-idx != 2 : VerticalLayout {
+                                        if root.setting-elyby-skin-mode != 0 : VerticalLayout {
                                             spacing: 10px;
-                                            M3Dropdown {
-                                                label: root.setting-auth-backend-idx == 1 ? Tr.t("Версия unmojang/Loki") : Tr.t("Версия authlib-injector");
-                                                current-value <=> root.setting-auth-agent-version;
-                                                options: root.available-patcher-versions;
-                                            }
+                                            Text { text: Tr.t("Патчер скинов и авторизации (как в FreesmLauncher):"); color: M3.on-surface-variant; font-size: 12px; }
                                             HorizontalLayout {
                                                 spacing: 8px;
-                                                M3TextField {
+                                                M3Chip {
                                                     horizontal-stretch: 1;
-                                                    label: Tr.t("Свой файл .jar патчера (необязательно — иначе скачивается автоматически)");
-                                                    text <=> root.setting-custom-patcher-path;
-                                                    placeholder: "/path/to/authlib-injector.jar / loki.jar";
+                                                    text: "authlib-injector";
+                                                    selected: root.setting-auth-backend-idx == 0;
+                                                    clicked => {
+                                                        root.setting-auth-backend-idx = 0;
+                                                        root.setting-auth-agent-version = "Последняя (авто)";
+                                                        root.refresh-patcher-versions(0);
+                                                    }
                                                 }
-                                                VerticalLayout { alignment: end; M3Chip { text: Tr.t("Обзор"); clicked => { root.browse-file("patcher"); } } }
+                                                M3Chip {
+                                                    horizontal-stretch: 1;
+                                                    text: "unmojang/Loki";
+                                                    selected: root.setting-auth-backend-idx == 1;
+                                                    clicked => {
+                                                        root.setting-auth-backend-idx = 1;
+                                                        root.setting-auth-agent-version = "Последняя (авто)";
+                                                        root.refresh-patcher-versions(1);
+                                                    }
+                                                }
+                                                M3Chip {
+                                                    horizontal-stretch: 1;
+                                                    text: Tr.t("Свой");
+                                                    selected: root.setting-auth-backend-idx == 2;
+                                                    clicked => { root.setting-auth-backend-idx = 2; }
+                                                }
                                             }
-                                            M3Switch {
-                                                label: Tr.t("Предзагружать метаданные Yggdrasil (authlibinjector.yggdrasil.prefetched)");
-                                                checked <=> root.setting-patcher-prefetch;
+                                            if root.setting-auth-backend-idx != 2 : VerticalLayout {
+                                                spacing: 10px;
+                                                M3Dropdown {
+                                                    label: root.setting-auth-backend-idx == 1 ? Tr.t("Версия unmojang/Loki") : Tr.t("Версия authlib-injector");
+                                                    current-value <=> root.setting-auth-agent-version;
+                                                    options: root.available-patcher-versions;
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    M3TextField {
+                                                        horizontal-stretch: 1;
+                                                        label: Tr.t("Свой файл .jar патчера (необязательно — иначе скачивается автоматически)");
+                                                        text <=> root.setting-custom-patcher-path;
+                                                        placeholder: "/path/to/authlib-injector.jar / loki.jar";
+                                                    }
+                                                    VerticalLayout { alignment: end; M3Chip { text: Tr.t("Обзор"); clicked => { root.browse-file("patcher"); } } }
+                                                }
+                                                M3Switch {
+                                                    label: Tr.t("Предзагружать метаданные Yggdrasil (authlibinjector.yggdrasil.prefetched)");
+                                                    checked <=> root.setting-patcher-prefetch;
+                                                }
+                                            }
+                                            if root.setting-auth-backend-idx == 2 : VerticalLayout {
+                                                spacing: 10px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    M3TextField {
+                                                        horizontal-stretch: 1;
+                                                        label: Tr.t("Файл .jar своего патчера");
+                                                        text <=> root.setting-custom-patcher-path;
+                                                        placeholder: "/path/to/custom-patcher.jar";
+                                                    }
+                                                    VerticalLayout { alignment: end; M3Chip { text: Tr.t("Обзор"); clicked => { root.browse-file("patcher"); } } }
+                                                }
+                                                if root.setting-custom-patcher-path == "" : Text {
+                                                    text: Tr.t("Выберите .jar файл для работы этого режима");
+                                                    color: M3.error;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                }
+                                                M3TextField {
+                                                    label: Tr.t("Дополнительные аргументы (необязательно)");
+                                                    text <=> root.setting-custom-patcher-args;
+                                                    placeholder: "=https://auth.example.com/api/yggdrasil";
+                                                }
                                             }
                                         }
                                     }
@@ -8132,7 +8165,7 @@ export component MainWindow inherits Window {
                                     spacing: 12px;
                                     alignment: start;
                                     Text { text: Tr.t("Версия:") + " " + root.app-version; color: M3.primary; font-size: 12px; font-weight: 700; }
-                                    Text { text: Tr.t("Лицензия:") + " GPL-3.0-only"; color: M3.on-surface-variant; font-size: 12px; }
+                                    Text { text: Tr.t("Лицензия:") + " MPL-2.0"; color: M3.on-surface-variant; font-size: 12px; }
                                     if root.update-install-kind-label != "" : Text { text: "• " + Tr.t(root.update-install-kind-label); color: M3.on-surface-variant; font-size: 12px; }
                                 }
                             }
@@ -10717,14 +10750,27 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         M3TextField { horizontal-stretch: 1; label: Tr.t("Никнейм"); text <=> root.auth-username; placeholder: "Player"; }
-                        VerticalLayout { alignment: end; M3Chip { text: Tr.t("Случайный"); clicked => { root.generate-random-nick(false); } } }
+                        VerticalLayout { alignment: end; M3Chip { text: Tr.t("Случайный"); clicked => { root.auth-error-text = ""; root.generate-random-nick(false); } } }
+                    }
+                    Text {
+                        text: Tr.t("От 3 до 16 символов: латиница (A-Z, a-z), цифры и _");
+                        color: M3.on-surface-variant;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    if root.auth-error-text != "" : Text {
+                        text: root.auth-error-text;
+                        color: M3.error;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        wrap: word-wrap;
                     }
                     M3TextField { label: Tr.t("Свой UUID (необязательно)"); text <=> root.auth-custom-uuid; placeholder: Tr.t("Авто-генерация UUID v3"); }
                     M3PrimaryButton {
                         text: Tr.t("Добавить Offline аккаунт");
                         clicked => {
+                            root.auth-error-text = "";
                             root.add-offline-account(root.auth-username, root.auth-custom-uuid);
-                            root.show-add-account-modal = false;
                         }
                     }
                 }

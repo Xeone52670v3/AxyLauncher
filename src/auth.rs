@@ -122,22 +122,38 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+/// Validate a Minecraft username (3..=16 ASCII alphanumeric or `_` characters).
+pub fn validate_mc_username(username: &str) -> Result<String> {
+    let clean = username.trim();
+    let len = clean.chars().count();
+    let valid = (3..=16).contains(&len)
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(anyhow!(
+            "{}",
+            crate::i18n::translate_current(
+                "Ник должен быть от 3 до 16 символов: только латиница (A-Z), цифры и _"
+            )
+        ));
+    }
+    Ok(clean.to_string())
+}
+
 /// 1. Offline / Cracked (FreesmLauncher mode)
 /// Generates a deterministic UUIDv3 from `OfflinePlayer:<username>` just like Minecraft & FreesmLauncher.
 pub fn create_offline_account(username: &str, custom_uuid: Option<&str>) -> Result<Account> {
-    let clean = username.trim();
-    if clean.is_empty() {
-        return Err(anyhow!("Имя пользователя не может быть пустым"));
-    }
+    let clean = validate_mc_username(username)?;
 
     let uuid = match custom_uuid.map(|s| s.trim()).filter(|s| !s.is_empty()) {
         Some(u) => u.replace('-', ""),
-        None => generate_offline_uuid(clean),
+        None => generate_offline_uuid(&clean),
     };
 
     Ok(Account {
         id: Uuid::new_v4().to_string(),
-        username: clean.to_string(),
+        username: clean,
         uuid,
         access_token: "0".to_string(),
         refresh_token: None,
@@ -603,7 +619,7 @@ pub async fn fetch_patcher_versions(
 ) -> Vec<String> {
     let mut list = vec!["Последняя (авто)".to_string()];
     match backend {
-        AuthAgentBackend::Disabled => return vec!["Отключён".to_string()],
+        AuthAgentBackend::Custom => return vec!["Custom".to_string()],
         AuthAgentBackend::AuthlibInjector => {
             let mut fetched = Vec::new();
             if let Ok(resp) = http
