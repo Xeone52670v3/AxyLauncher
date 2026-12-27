@@ -12097,7 +12097,7 @@ mod tests {
         assert_eq!(updater::parse_ver_tuple("0.3.0-beta"), vec![0, 3]);
         assert_eq!(updater::parse_ver_tuple("1.0.0"), vec![1]);
         assert!(updater::parse_ver_tuple("v0.3.1") > updater::parse_ver_tuple("0.3.0"));
-        assert_eq!(updater::parse_ver_tuple("v0.5.4"), updater::parse_ver_tuple(updater::APP_VERSION));
+        assert_eq!(updater::parse_ver_tuple("v0.5.5"), updater::parse_ver_tuple(updater::APP_VERSION));
     }
 
     #[test]

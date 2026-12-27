@@ -1,6 +1,6 @@
 [package]
 name = "axylauncher"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2021"
 description = "AxyLauncher — Minecraft launcher in Rust inspired by FreesmLauncher with Material Design 3 UI"
 license = "MPL-2.0"

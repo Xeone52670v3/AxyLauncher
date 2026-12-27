@@ -1,29 +1,39 @@
-## AxyLauncher v0.5.4 — What's New
-
-### Security
-- **Zip Slip / Path Traversal Protection**: Added strict path validation (`safe_join_under`) across all modpack and archive extractors (`.mrpack`, FTB, Technic, Horizon `.zip`, worlds, and mod/asset updaters). Malicious archive entries with `..`, absolute paths, drive prefixes, or symlink escapes outside the instance directory are now safely rejected.
+## AxyLauncher v0.5.5 — What's New
 
 ### New Features & Improvements
-- **Dynamic Horizon (Rust) Version Catalog**: Removed hardcoded Horizon versions (`26.3`, `latest`). The launcher now paginates GitHub Releases, filters game builds, and reads each build's `sdk.json` (`build.game`) to group releases dynamically by Minecraft version (`26.4.1`, `26.3`, `0.2.x (Legacy)`, etc.) — future versions like `27.1` appear automatically. Also added cross-platform Horizon archive selection and extraction (Linux `.tar.gz`, Windows & macOS `.zip`).
-- **Ely.by & Skin Patcher Overhaul**:
-  - Selecting **Never** in *Use Ely.by skin system* now hides the entire patcher configuration section (preserving saved settings) and guarantees zero `-javaagent` or `-Dauthlibinjector.*` flags are passed to the JVM.
-  - Replaced the redundant **Disabled** patcher backend with **Custom**, allowing you to choose your own patcher `.jar` file and pass optional custom `-javaagent` / JVM arguments.
-  - Added automatic backward-compatible config migration: legacy configs with `Disabled` safely migrate to `Never` without parse errors.
-- **Offline Minecraft Username Validation**: Added strict validation (`3–16` characters, ASCII `A-Z`, `a-z`, `0-9`, `_`) when adding an offline account, displaying a clear inline error in the modal instead of letting Minecraft fail on launch.
-- **License Synced to MPL-2.0**: Updated all license metadata and documentation (`Cargo.toml`, `README.md`, `README.ru.md`, Linux packaging, and the About dialog) to `MPL-2.0` matching `LICENSE`.
+- **Full Prism Launcher Asset Management (Mods, Resource Packs, Shader Packs, Data Packs)**:
+  - **Instant Search, Status Filter & Sorting**: Filter installed items by name, filename, author, version, description, or loader tag; filter by All / Enabled / Disabled; sort by Name (A–Z / Z–A), Size, Date modified, or Enabled first.
+  - **Multi-Select & Bulk Actions**: Select individual or all items to bulk Enable, Disable, or Delete in one click.
+  - **Rich Archive Metadata**: Automatically parses `fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`, `mcmod.info`, and `pack.mcmeta` (stripping Minecraft `§` codes) to display real names, version badges, loader/type tags, authors, descriptions, sizes, and modification dates — including unzipped pack folders.
+  - **Prism-Style Details Panel**: Click any item to expand an animated bottom metadata card with full description, filename, author, version, date, and quick actions.
+  - **Change Version / Rollback & Open Page**: Identify installed files via Modrinth SHA-1 or CurseForge MurmurHash2 fingerprint to switch/downgrade versions (highlighting the installed version and preserving `.disabled` state) or open the project page in your browser.
+  - **Update Review Modal**: Check for updates across Modrinth and CurseForge with a review dialog showing `current → new` versions, checkboxes, and selective updating.
+  - **Add Local Files, Export List & Configs Shortcut**: Multi-file native picker for `.jar` / `.zip` files, one-click Markdown list export to clipboard, and quick access to `.minecraft/config`.
+- **Material 3 Expressive Animations**: Added sliding pill indicators for status filters, smooth cross-fade transitions between installed lists and downloaders, animated details drawer expansion, hover/checkbox transitions, and modal fade/slide animations (respecting `M3.animations-enabled`).
+- **Non-Standard Offline Nickname Option**: Added an optional toggle for non-standard offline usernames with a bundled singleplayer bypass agent.
+- **Full 8-Language Localization**: Translated all new Prism asset management labels, sort options, dialogs, and modals across all supported languages.
+
+### Bug Fixes
+- **Downloader Card Alignment**: Fixed card text blocks drifting to the right on short descriptions across all download pages (Mods, Resource Packs, Shader Packs, Data Packs, Worlds, Modpacks, and Version Picker).
+- **Filter Preservation**: Toggling or deleting an individual mod/pack now preserves the active search filter, status filter, sort mode, and details panel.
 
 ---
 
-## AxyLauncher v0.5.4 — Что нового
-
-### Безопасность
-- **Защита от Zip Slip / Path Traversal**: добавлена строгая проверка путей (`safe_join_under`) во всех распаковщиках модпаков и архивов (`.mrpack`, FTB, Technic, Horizon `.zip`, миры, автообновление модов и ассетов). Вредоносные пути с `..`, абсолютные пути, диски Windows и выход через симлинки за пределы папки сборки теперь блокируются.
+## AxyLauncher v0.5.5 — Что нового
 
 ### Новые возможности и улучшения
-- **Динамический каталог версий Horizon (Rust)**: убран хардкод версий (`26.3`, `latest`). Лаунчер теперь листает страницы GitHub Releases, отфильтровывает игровые сборки и читает `sdk.json` (`build.game`) для автоматической группировки по версиям Minecraft (`26.4.1`, `26.3`, `0.2.x (Legacy)` и т.д.) — новые версии вроде `27.1` будут появляться сами. Также добавлена кроссплатформенная загрузка и распаковка архивов Horizon (Linux `.tar.gz`, Windows и macOS `.zip`).
-- **Переработка вкладки «Ely.by & Skin Patcher»**:
-  - При выборе **Никогда** в *Использовать систему скинов Ely.by* нижний блок настроек патчера полностью скрывается (с сохранением выбранных параметров), а при запуске игры не добавляются никакие `-javaagent` и `-Dauthlibinjector.*` флаги.
-  - Режим патчера **Отключён** заменён на **Свой (Custom)** с выбором собственного `.jar` файла патчера и опциональным полем аргументов для `-javaagent` / JVM.
-  - Добавлена безопасная миграция старых конфигов: устаревшее значение `Disabled` автоматически переводится в режим `Никогда` без ошибок чтения настроек.
-- **Проверка никнейма для Offline-аккаунтов**: добавлена валидация по правилам Minecraft (`3–16` символов, только латиница, цифры и `_`) с показом понятной ошибки прямо в окне добавления аккаунта.
-- **Актуализация лицензии MPL-2.0**: обновлены все упоминания лицензии в `Cargo.toml`, `README.md`, `README.ru.md`, пакетных метаданных Linux и окне «О программе» в соответствии с файлом `LICENSE`.
+- **Полный функционал Prism Launcher для Модов, Ресурспаков, Шейдерпаков и Датапаков**:
+  - **Мгновенный поиск, фильтр статуса и сортировка**: фильтрация по названию, имени файла, автору, версии, описанию и тегу загрузчика; фильтр `Все / Вкл / Выкл`; сортировка по имени (А–Я / Я–А), размеру, дате изменения и статусу включения.
+  - **Множественный выбор и массовые действия**: чекбоксы на каждой строке, `Выбрать все`, массовое включение, отключение и удаление.
+  - **Метаданные из архивов и папок**: автоматический разбор `fabric.mod.json`, `quilt.mod.json`, `META-INF/neoforge.mods.toml`, `META-INF/mods.toml`, `mcmod.info` и `pack.mcmeta` (с очисткой `§`-кодов) — реальные названия, бейджи версий и загрузчиков, авторы, описания, размеры, даты изменения и поддержка распакованных папок.
+  - **Нижняя панель подробностей (как в Prism)**: при клике по элементу плавно раскрывается карточка с описанием, именем файла, автором, версией, датой и быстрыми кнопками.
+  - **Смена версии / откат и открытие страницы**: определение установленного файла на Modrinth (SHA-1) и CurseForge (MurmurHash2) для смены/отката версии (с отметкой `Установлена` и сохранением `.disabled`) и открытия страницы проекта.
+  - **Окно проверки обновлений**: обзор всех доступных обновлений (`текущая → новая` версия) с чекбоксами и выборочным обновлением.
+  - **Добавление локальных файлов, экспорт списка и кнопка «Конфиги»**: мультивыбор `.jar` / `.zip`, копирование Markdown-списка в буфер обмена и быстрый доступ к папке `config`.
+- **Выразительные M3-анимации**: скользящая пилюля фильтра статуса, кросс-фейд между списком и скачивалкой, плавное выезжание панели подробностей, анимации hover/чекбоксов и модальных окон (с учётом настройки анимаций).
+- **Нестандартные оффлайн-ники**: добавлена опция нестандартных никнеймов со встроенным байпас-агентом для одиночной игры.
+- **Переводы на 8 языков**: переведены все новые элементы интерфейса, сортировки, диалоги и модальные окна.
+
+### Исправления
+- **Выравнивание карточек скачивания**: исправлено съезжание текста карточек вправо на всех страницах скачивания (Моды, Ресурспаки, Шейдеры, Датапаки, Миры, Модпаки и окно выбора версий).
+- **Сохранение фильтров**: переключение или удаление отдельного элемента больше не сбрасывает текущий фильтр, сортировку и панель подробностей.
